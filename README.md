@@ -202,7 +202,7 @@ lost, so none is needed:
 
 | `error.reason` | Exit | When | What to do |
 |---|---|---|---|
-| `key_not_read` | 1 (3 from `auth key` and `profiles leftovers --no-dialog`) | the dialog was denied, or macOS could not show one: a locked Keychain, or a session without the screen, such as SSH | run the command at the screen with the Keychain unlocked, and choose Always Allow |
+| `key_not_read` | 1 (3 from `auth key`, and from `profiles leftovers` with `--no-dialog` or when `--wait` runs out) | the dialog was denied, or macOS could not show one: a locked Keychain, or a session without the screen, such as SSH | run the command at the screen with the Keychain unlocked, and choose Always Allow |
 | `keychain_unreachable` | 5 | the process is left over from a login session that ended, or its `HOME` is not the user's | run the command from a terminal opened in the current login session. Trying again from the same process does not help |
 
 While the dialog is open, a command waits for an answer, also in a scheduled
