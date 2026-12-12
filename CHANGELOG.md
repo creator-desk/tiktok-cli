@@ -25,9 +25,11 @@
   the key, nothing is revoked or removed.
 - `auth login` and `auth set-client --stdin` check that the result can be
   stored before they open the browser or read the secret.
-- `error.reason` of a keychain dialog that was denied or not answered is
+- `error.reason` of a keychain dialog that was denied or could not be shown is
   `key_not_read`. `credential_unreadable` means a damaged sign-in alone.
   `auth status --check` then fails with it, and calls no sign-in lapsed.
+  `keychain_unreachable` (exit 5) is a process left over from a login session
+  that ended, or one whose `HOME` is not the user's.
 - A command that was started for one TikTok account stops (exit 3,
   `account_mismatch`) once its profile is signed in to another: when it renews
   a token, and `posts create` also before it uploads (nothing was sent).
