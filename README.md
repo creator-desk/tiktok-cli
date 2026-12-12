@@ -196,6 +196,15 @@ codes: 0 ok, 1 another failure, 2 usage, 3 sign-in, 4 not found, 5 TikTok
 refused or failed, or another run held the config's lock for 10 seconds, 6
 confirmation needed (a write without `--force` and no terminal).
 
+When the Keychain does not give the vault's key, the whole command fails,
+`auth status --check` and `comments unanswered` included, and no sign-in is
+lost, so none is needed:
+
+| `error.reason` | Exit | What to do |
+|---|---|---|
+| `key_not_read` | 1 when the dialog was denied, 3 when nobody answered it | answer it with Always Allow, and run the command again |
+| `keychain_unreachable` | 5 | run the command in a session that reaches the Keychain. A launchd job or an SSH session may not, and trying again there does not help |
+
 ## License
 
 Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General

@@ -28,6 +28,8 @@
 - `error.reason` of a keychain dialog that was denied or not answered is
   `key_not_read`. `credential_unreadable` means a damaged sign-in alone.
   `auth status --check` then fails with it, and calls no sign-in lapsed.
+  A Keychain the session cannot reach is `keychain_unreachable` (exit 5): run
+  the command in one that reaches it.
 - A command that was started for one TikTok account stops (exit 3,
   `account_mismatch`) once its profile is signed in to another: when it renews
   a token, and `posts create` also before it uploads (nothing was sent).
