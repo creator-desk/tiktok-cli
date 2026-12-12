@@ -1,55 +1,43 @@
-//! `tiktok profiles list|add|rename|remove|adopt`: cli-common's command,
+//! `tiktok profiles list|add|rename|remove|adopt|leftovers`: cli-common's command,
 //! with what tiktok keeps per profile.
 //!
-//! Per profile, tiktok keeps two vault entries (`<profile>/session` and
-//! `<profile>/social-session`), its account settings under
+//! Per profile, tiktok keeps two vault entries (`<storage name>/session` and
+//! `<storage name>/social-session`), its account settings under
 //! `profiles.<profile>` in the config, and its post history
-//! (`history-<profile>.json`). The profile that adopted the sign-in from
-//! before profiles keeps what that version wrote where it wrote it: the bare
-//! `session` and `social-session` entries, the top-level account settings
-//! and `history.json`.
+//! (`history-<storage name>.json`). The storage name never changes, so a
+//! rename moves nothing. The profile that adopted the sign-in from before
+//! profiles keeps what that version wrote where it wrote it: the bare
+//! `session` and `social-session` entries, the top-level account settings and
+//! `history.json`.
 
 use std::cell::RefCell;
-use std::path::Path;
 
+use pk_cli_auth::profile::{remove_vault_leftover, vault_leftovers};
 use pk_cli_auth::refresh_lock::RefreshLock;
-use pk_cli_config::profile::command::{Change, ProfileHost};
-use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_config::profile::command::{Change, DropEntry, ProfileHost};
+use pk_cli_config::profile::leftovers::{Leftover, Leftovers, LeftoversArgs};
+use pk_cli_config::profile::{DefaultHelp, Profiles, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::CliError;
 
 use crate::config::{Account, Config};
 use crate::history::History;
-use crate::store::{Entries, Store, SESSION};
+use crate::store::{remedied, Entries, Store, SESSION, SOCIAL_SESSION};
 use crate::BIN;
 
 /// The `profiles` command's view of tiktok.
 ///
-/// `rename_data` and `remove_data` can be run again after a failure partway:
-/// each checks what can refuse before it changes anything, each step treats
-/// "already moved" or "already gone" as done, and cli-common writes the
-/// config only after they return, so the same command run again finishes
-/// the job. They run outside the config's lock, since the vault can prompt;
-/// cli-common then re-checks the profile under it.
+/// `remove_data` can be run again after a failure partway: each step treats
+/// "already gone" as done, and the profile is listed until the last one. It runs
+/// outside the config's lock, since the lock on the sign-ins can be waited for.
 pub struct Host<'a> {
     config: &'a ConfigStore,
     store: &'a Store,
-    /// The renewal lock, held while a profile's sign-ins move or go, so a
-    /// renewal in another run never stores one under the old name behind it.
+    /// The renewal lock, held while a profile's sign-ins go, so a renewal in
+    /// another run never stores one behind it.
     lock: &'a RefreshLock,
-    /// The post history to move or remove when the config change commits.
-    pending: RefCell<Option<Pending>>,
-    /// A test's injected failure after the vault step of a rename.
-    #[cfg(test)]
-    fail_after_vault: bool,
-}
-
-/// A profile's post history follows its name in the same locked step as the
-/// config, where `posts create` writes it too ([`crate::commands::Ctx`]): a
-/// post running meanwhile never leaves a record under a name that is gone.
-enum Pending {
-    Rename(ProfileName, ProfileName),
-    Remove { name: ProfileName, adopted: bool },
+    /// The profile whose post history goes when its config entry does.
+    removing: RefCell<Option<StoredProfile>>,
 }
 
 impl<'a> Host<'a> {
@@ -58,76 +46,33 @@ impl<'a> Host<'a> {
             config,
             store,
             lock,
-            pending: RefCell::new(None),
-            #[cfg(test)]
-            fail_after_vault: false,
+            removing: RefCell::new(None),
         }
-    }
-}
-
-impl Host<'_> {
-    fn load_config(&self) -> Result<Config, CliError> {
-        self.config.load()
-    }
-
-    fn history(&self, name: &ProfileName, adopted: bool) -> Result<History, CliError> {
-        Ok(History::beside(
-            &self.config.path()?,
-            name.as_str(),
-            adopted,
-        ))
-    }
-
-    /// Whether either of `entries` is in the vault. Reads no keychain item.
-    fn holds(&self, entries: &Entries) -> Result<bool, CliError> {
-        Ok(self.store.sign_ins_at(entries)? > 0)
     }
 
     /// Under the config's lock, with the change made to `now` and not yet
-    /// written: the history follows. Already moved or gone is done.
+    /// written: a removed profile's history goes in that same step, where
+    /// `posts create` writes it too ([`crate::commands::Ctx`]), so a post
+    /// running meanwhile leaves no record behind. Already gone is done.
     fn settle_history(&self, now: &Profiles) -> Result<(), CliError> {
-        match &*self.pending.borrow() {
-            Some(Pending::Rename(from, to)) if !now.contains(from) && now.contains(to) => self
-                .history(from, false)?
-                .move_to(&self.history(to, false)?)
-                .map_err(|e| {
-                    let remedy = format!(
-                        "the sign-ins are under `{to}` already; `{BIN} profiles rename {from} \
-                         {to}` again finishes it"
-                    );
-                    e.with_remedy(remedy)
-                }),
-            Some(Pending::Remove { name, adopted }) if !now.contains(name) => {
-                // `history.json` is another profile's when the adopted one
-                // was renamed meanwhile.
-                if !adopted || now.legacy_owner().is_none() {
-                    self.history(name, *adopted)?.remove()?;
-                }
-                Ok(())
+        if let Some(gone) = &*self.removing.borrow() {
+            if now.holder(gone).is_err() {
+                History::of(&self.config.path()?, gone).remove()?;
             }
-            _ => Ok(()),
         }
-    }
-}
-
-/// Say what the vault could not attribute to a profile.
-fn note_unreadable(unreadable: usize, vault: &Path) {
-    if unreadable > 0 {
-        eprintln!(
-            "note: {unreadable} file(s) in {} do not decrypt and were left as they are; \
-             signing in again replaces a profile's own, and any other can be deleted there",
-            vault.display()
-        );
+        Ok(())
     }
 }
 
 impl ProfileHost for Host<'_> {
+    type Help = DefaultHelp;
+
     fn bin(&self) -> &str {
         BIN
     }
 
     fn load(&self) -> Result<Profiles, CliError> {
-        Ok(self.load_config()?.profiles)
+        Ok(self.config.load::<Config>()?.profiles)
     }
 
     fn save(&self, profiles: &Profiles) -> Result<(), CliError> {
@@ -144,82 +89,54 @@ impl ProfileHost for Host<'_> {
         })
     }
 
-    fn rename_data(&self, from: &ProfileName, to: &ProfileName) -> Result<(), CliError> {
-        let cfg = self.load_config()?;
-        let entries = Entries::of(&cfg.profiles, from);
-        if entries.adopted() {
-            // The adopted profile points at the entries, settings and
-            // history from before profiles: they stay where they are.
-            return Ok(());
-        }
-        // Every precondition before the first move. The history: both
-        // files there is a clash; only the new one there is a history this
-        // rename moved before it failed. The vault entries: `rename_profile`
-        // checks every target before it writes one, and refuses a different
-        // value already under `to`.
-        let (old_history, new_history) = (self.history(from, false)?, self.history(to, false)?);
-        if old_history.path().exists() && new_history.path().exists() {
-            return Err(CliError::Usage(format!(
-                "{} exists already; move it aside first",
-                new_history.path().display()
-            )));
-        }
-        // The vault first: it is resumable (an entry already under `to` with
-        // the same value only has its source removed), and with nothing
-        // left under `from` there is nothing to move. Only a profile with a
-        // sign-in reads the vault's key. `hold`, never `forget`: the move runs
-        // once, after a renewal in flight has stored what it fetched.
-        let moved = self.lock.hold(|| {
-            if !self.holds(&entries)? {
-                return Ok(None);
-            }
-            self.store
-                .vault()
-                .rename_profile(from.as_str(), to.as_str())
-                .map(Some)
-        })?;
-        note_unreadable(moved.map_or(0, |m| m.unreadable), self.store.vault().dir());
-        #[cfg(test)]
-        if self.fail_after_vault {
-            return Err(CliError::Other("injected failure after the vault".into()));
-        }
-        // The history, whose target was checked above, moves with the config.
-        *self.pending.borrow_mut() = Some(Pending::Rename(from.clone(), to.clone()));
-        Ok(())
-    }
-
-    fn remove_data(&self, name: &ProfileName, legacy: Option<&str>) -> Result<(), CliError> {
-        let entries = Entries::of(&self.load_config()?.profiles, name);
+    /// By name, so it needs no vault key: a lost one must not keep a profile
+    /// from being removed.
+    fn remove_data(&self, gone: &StoredProfile, drop_entry: DropEntry<'_>) -> Result<(), CliError> {
+        *self.removing.borrow_mut() = Some(gone.clone());
         let vault = self.store.vault();
-        // Each step finds nothing when it ran before, so a remove that
-        // failed partway finishes when run again. The history goes with the
-        // config.
-        *self.pending.borrow_mut() = Some(Pending::Remove {
-            name: name.clone(),
-            adopted: legacy.is_some(),
-        });
-        if legacy.is_some() {
-            // The sign-in from before profiles: its bare entries (deleting
-            // reads no key), its history, and the top-level settings.
-            self.lock.forget(|| {
-                vault.delete(&entries.session)?;
-                vault.delete(&entries.social)
-            })?;
+        let delete = || {
+            vault.remove_entries(gone.storage(), &[SESSION, SOCIAL_SESSION])?;
+            if gone.legacy_credential().is_none() {
+                return Ok(());
+            }
+            // The sign-in from before profiles: its bare entries, and the
+            // top-level settings while this profile still owns them.
+            let bare = Entries::before_profiles();
+            vault.delete(&bare.session)?;
+            vault.delete(&bare.social)?;
             crate::config::update(self.config, |cfg| {
-                // Only while this profile still owns them: the deletes may
-                // have waited, and another run changed the config meanwhile.
-                if cfg.profiles.legacy_credential(name).is_some() {
-                    cfg.legacy = Account::default();
+                if let Ok(name) = cfg.profiles.holder(gone) {
+                    if cfg.profiles.legacy_credential(&name).is_some() {
+                        cfg.legacy = Account::default();
+                    }
                 }
                 Ok(())
             })?;
-            return crate::config::scrub_pre_profiles(&self.config.path()?);
-        }
-        if self.holds(&entries)? {
-            let removed = self.lock.forget(|| vault.remove_profile(name.as_str()))?;
-            note_unreadable(removed.unreadable, vault.dir());
+            crate::config::scrub_pre_profiles(&self.config.path()?)
+        };
+        self.lock.forget_then(delete, drop_entry)
+    }
+
+    /// The vault's entries and the post histories.
+    fn leftovers(&self, args: &LeftoversArgs, found: &mut Leftovers) -> Result<(), CliError> {
+        vault_leftovers(self.store.vault(), args, &[], found)?;
+        for storage in History::storage_names(&self.config.path()?)? {
+            found.file(storage);
         }
         Ok(())
+    }
+
+    fn remove_leftover(&self, left: &Leftover) -> Result<(), CliError> {
+        let vault = self.store.vault();
+        self.lock.forget(|| remove_vault_leftover(vault, left))?;
+        if left.files > 0 {
+            History::under(&self.config.path()?, &left.storage_name).remove()?;
+        }
+        Ok(())
+    }
+
+    fn leftovers_failure(&self, e: CliError) -> CliError {
+        remedied(e, self.store.vault().dir())
     }
 
     /// The vault entry `session`: where tiktok kept its sign-in before it
@@ -241,10 +158,9 @@ mod tests {
     use super::*;
     use pk_cli_auth::vault::{MemoryKeys, Vault};
     use pk_cli_config::profile::command::{run, ProfilesCommand};
+    use pk_cli_config::profile::ProfileName;
     use pk_cli_core::CommonArgs;
     use pk_cli_secrets::Secret;
-
-    use crate::store::SOCIAL_SESSION;
 
     struct Fixture {
         dir: std::path::PathBuf,
@@ -302,6 +218,32 @@ mod tests {
                 .put(entry, &Secret::new("{\"synthetic\":true}"))
                 .unwrap();
         }
+        fn add(&self, profile: &str) -> StoredProfile {
+            self.run(ProfilesCommand::Add {
+                name: profile.into(),
+            })
+            .unwrap();
+            let stored = self.host().load().unwrap().stored(&name(profile)).unwrap();
+            self.put(&stored.storage().entry(SESSION));
+            self.put(&stored.storage().entry(SOCIAL_SESSION));
+            std::fs::write(self.history(&stored).path(), "[]").unwrap();
+            stored
+        }
+        fn history(&self, of: &StoredProfile) -> History {
+            History::of(&self.config.path().unwrap(), of)
+        }
+        fn remove(&self, name: &str) -> Result<(), CliError> {
+            self.run(ProfilesCommand::Remove {
+                name: name.into(),
+                force: true,
+            })
+        }
+        /// How much of `of` is kept: its two entries and its history.
+        fn kept(&self, of: &StoredProfile) -> usize {
+            let entries = Entries::of(of).unwrap();
+            self.store.sign_ins_at(&entries).unwrap()
+                + usize::from(self.history(of).path().exists())
+        }
         fn has(&self, entry: &str) -> bool {
             self.store.vault().contains(entry).unwrap()
         }
@@ -317,130 +259,116 @@ mod tests {
         ProfileName::parse(s).unwrap()
     }
 
+    /// A rename is one config write: the entries and the history stay where they
+    /// are, and a new profile of the old name finds none of them.
     #[test]
-    fn a_new_profile_keeps_its_sign_ins_under_its_name() {
-        let f = fixture("entries");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
-        })
-        .unwrap();
-        let cfg: Config = f.config.load().unwrap();
-        let e = Entries::of(&cfg.profiles, &name("work"));
-        assert_eq!(e.session, "work/session");
-        assert_eq!(e.social, "work/social-session");
-        assert!(!e.adopted());
-    }
-
-    #[test]
-    fn rename_moves_the_entries_and_the_history() {
+    fn a_rename_moves_nothing_and_the_old_name_starts_empty() {
         let f = fixture("rename");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
-        })
-        .unwrap();
-        f.put("work/session");
-        f.put("work/social-session");
-        std::fs::write(f.dir.join("history-work.json"), "[]").unwrap();
+        let work = f.add("work");
         f.run(ProfilesCommand::Rename {
             from: "work".into(),
             to: "home".into(),
         })
         .unwrap();
-        assert_eq!(f.names(), ["home"]);
-        assert!(f.has("home/session") && f.has("home/social-session"));
-        assert!(!f.has("work/session") && !f.has("work/social-session"));
-        assert!(f.dir.join("history-home.json").exists());
-        assert!(!f.dir.join("history-work.json").exists());
-    }
-
-    #[test]
-    fn a_rename_that_fails_after_the_vault_finishes_when_run_again() {
-        let f = fixture("rename-resume");
+        let home = f.host().load().unwrap().stored(&name("home")).unwrap();
+        assert_eq!(home.storage(), work.storage());
+        assert_eq!(f.kept(&home), 3);
         f.run(ProfilesCommand::Add {
             name: "work".into(),
         })
         .unwrap();
+        let again = f.host().load().unwrap().stored(&name("work")).unwrap();
+        assert_eq!(f.kept(&again), 0);
+    }
+
+    /// A profile this build's predecessor made is stored under its name.
+    #[test]
+    fn a_profile_from_before_storage_names_keeps_its_place() {
+        let f = fixture("by-name");
+        std::fs::write(
+            f.dir.join("config.json"),
+            r#"{"config_version":2,"profiles":{"work":{}}}"#,
+        )
+        .unwrap();
         f.put("work/session");
-        f.put("work/social-session");
         std::fs::write(f.dir.join("history-work.json"), "[]").unwrap();
-        let rename = ProfilesCommand::Rename {
+        let work = f.host().load().unwrap().stored(&name("work")).unwrap();
+        assert_eq!(f.kept(&work), 2);
+        f.run(ProfilesCommand::Rename {
             from: "work".into(),
             to: "home".into(),
-        };
-        let common = CommonArgs {
-            json: true,
-            quiet: true,
-            ..CommonArgs::default()
-        };
-        let mut failing = f.host();
-        failing.fail_after_vault = true;
-        assert!(run(&rename, &failing, &common).is_err());
-        // Half done: the sign-ins moved, the history and the config did not.
+        })
+        .unwrap();
+        let home = f.host().load().unwrap().stored(&name("home")).unwrap();
+        assert_eq!(f.kept(&home), 2);
+        f.remove("home").unwrap();
+        assert_eq!(f.kept(&home), 0);
+    }
+
+    #[test]
+    fn a_removal_deletes_that_profiles_alone_and_finishes_when_run_again() {
+        let f = fixture("remove");
+        let (work, home) = (f.add("work"), f.add("home"));
+        // A first run deleted an entry and stopped.
+        let entry = work.storage().entry(SESSION);
+        f.store.vault().delete(&entry).unwrap();
+        f.remove("work").unwrap();
+        assert_eq!(f.names(), ["home"]);
+        assert_eq!((f.kept(&work), f.kept(&home)), (0, 3));
+    }
+
+    /// With the lock another run's, the profile stays listed with its history,
+    /// and the same command finishes. A lost key is no obstacle.
+    #[test]
+    fn a_removal_without_the_lock_keeps_the_profile_listed() {
+        let mut f = fixture("remove-lock");
+        let work = f.add("work");
+        let keys = std::sync::Arc::new(MemoryKeys::new());
+        f.store = Store::with_vault(Vault::new(keys.clone(), f.dir.join("vault")));
+        f.lock = f
+            .lock
+            .clone()
+            .wait_at_most(std::time::Duration::from_millis(50));
+        let holder = RefreshLock::at(f.lock.path());
+        let e = holder.hold(|| Ok(f.remove("work"))).unwrap().unwrap_err();
+        assert_eq!(e.exit_code(), 5);
         assert_eq!(f.names(), ["work"]);
-        assert!(f.has("home/session") && !f.has("work/session"));
-        assert!(f.dir.join("history-work.json").exists());
-        // The same command again finishes it.
-        f.run(rename).unwrap();
-        assert_eq!(f.names(), ["home"]);
-        assert!(f.has("home/session") && f.has("home/social-session"));
-        assert!(!f.has("work/session") && !f.has("work/social-session"));
-        assert!(f.dir.join("history-home.json").exists());
-        assert!(!f.dir.join("history-work.json").exists());
+        assert_eq!(f.kept(&work), 1);
+        f.remove("work").unwrap();
+        assert!(f.names().is_empty());
+        assert_eq!((f.kept(&work), keys.reads()), (0, 0));
     }
 
+    /// What an earlier profile left is listed once, with its history, and goes
+    /// without touching a profile's, the client secret or 0.1's.
     #[test]
-    fn a_rename_waits_for_a_renewal_and_moves_what_it_stored() {
-        let f = fixture("rename-renewal");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
+    fn leftovers_are_the_entries_and_the_history_no_profile_has() {
+        let f = fixture("leftovers");
+        let (work, gone) = (f.add("work"), f.add("gone"));
+        f.put(crate::store::CLIENT_SECRET);
+        f.put(SESSION);
+        std::fs::write(f.dir.join("history.json"), "[]").unwrap();
+        crate::config::update(&f.config, |cfg| {
+            cfg.profiles.remove(&name("gone"));
+            Ok(())
         })
         .unwrap();
-        f.put("work/session");
-        let renewed = "{\"synthetic\":\"renewed\"}";
-        let (held, wait) = std::sync::mpsc::channel();
-        std::thread::scope(|scope| {
-            let f = &f;
-            scope.spawn(move || {
-                // Another run's renewal: it holds the lock from the read of
-                // the sign-in to the write of the new one.
-                RefreshLock::at(f.dir.join("token-refresh.lock"))
-                    .hold(|| {
-                        held.send(()).unwrap();
-                        std::thread::sleep(std::time::Duration::from_millis(400));
-                        f.store.vault().put("work/session", &Secret::new(renewed))
-                    })
-                    .unwrap();
-            });
-            wait.recv().unwrap();
-            f.run(ProfilesCommand::Rename {
-                from: "work".into(),
-                to: "home".into(),
-            })
-            .unwrap();
-        });
-        assert_eq!(f.names(), ["home"]);
-        assert!(!f.has("work/session"));
-        let moved = f.store.vault().get("home/session").unwrap().unwrap();
-        assert_eq!(moved.expose(), renewed);
-    }
-
-    #[test]
-    fn a_rename_whose_config_write_failed_finishes_when_run_again() {
-        // Everything moved and only the config still names `work`.
-        let f = fixture("rename-config");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
-        })
-        .unwrap();
-        f.put("home/session");
-        std::fs::write(f.dir.join("history-home.json"), "[]").unwrap();
-        f.run(ProfilesCommand::Rename {
-            from: "work".into(),
-            to: "home".into(),
-        })
-        .unwrap();
-        assert_eq!(f.names(), ["home"]);
-        assert!(f.has("home/session"));
+        let listed = || {
+            let host = f.host();
+            let mut found = Leftovers::new(BIN, &host.load().unwrap()).unwrap();
+            let args = LeftoversArgs::default();
+            host.leftovers(&args, &mut found).unwrap();
+            found.list().leftovers
+        };
+        let left = listed();
+        assert_eq!(left.len(), 1);
+        assert_eq!(&left[0].storage_name, gone.storage());
+        assert_eq!((left[0].entries, left[0].files), (2, 1));
+        f.host().remove_leftover(&left[0]).unwrap();
+        assert!(listed().is_empty());
+        assert_eq!((f.kept(&gone), f.kept(&work)), (0, 3));
+        assert!(f.has(SESSION) && f.has(crate::store::CLIENT_SECRET));
+        assert!(f.dir.join("history.json").exists());
     }
 
     /// `profiles add` in several runs and a setting written at the same
@@ -474,72 +402,6 @@ mod tests {
         assert_eq!(cfg.legacy.username.as_deref(), Some("example.creator"));
         let backup = f.dir.join("config.json.pre-profiles");
         assert_eq!(std::fs::read_to_string(backup).unwrap(), old);
-    }
-
-    #[test]
-    fn a_remove_run_again_after_its_entries_went_finishes() {
-        let f = fixture("remove-resume");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
-        })
-        .unwrap();
-        f.put("work/session");
-        // A first run deleted the entries and stopped before the config.
-        f.store.vault().delete("work/session").unwrap();
-        std::fs::write(f.dir.join("history-work.json"), "[]").unwrap();
-        f.run(ProfilesCommand::Remove {
-            name: "work".into(),
-            force: true,
-        })
-        .unwrap();
-        assert!(f.names().is_empty());
-        assert!(!f.dir.join("history-work.json").exists());
-    }
-
-    #[test]
-    fn rename_refuses_onto_another_history_and_moves_nothing() {
-        let f = fixture("rename-clash");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
-        })
-        .unwrap();
-        f.put("work/session");
-        std::fs::write(f.dir.join("history-work.json"), "[]").unwrap();
-        std::fs::write(f.dir.join("history-home.json"), "[]").unwrap();
-        let err = f
-            .run(ProfilesCommand::Rename {
-                from: "work".into(),
-                to: "home".into(),
-            })
-            .unwrap_err();
-        assert_eq!(err.exit_code(), 2);
-        assert_eq!(f.names(), ["work"]);
-        assert!(f.has("work/session") && !f.has("home/session"));
-    }
-
-    #[test]
-    fn remove_deletes_only_that_profiles_entries() {
-        let f = fixture("remove");
-        f.run(ProfilesCommand::Add {
-            name: "work".into(),
-        })
-        .unwrap();
-        f.run(ProfilesCommand::Add {
-            name: "home".into(),
-        })
-        .unwrap();
-        f.put("work/session");
-        f.put("home/session");
-        std::fs::write(f.dir.join("history-work.json"), "[]").unwrap();
-        f.run(ProfilesCommand::Remove {
-            name: "work".into(),
-            force: true,
-        })
-        .unwrap();
-        assert_eq!(f.names(), ["home"]);
-        assert!(!f.has("work/session"));
-        assert!(f.has("home/session"));
-        assert!(!f.dir.join("history-work.json").exists());
     }
 
     #[test]
@@ -578,12 +440,11 @@ mod tests {
         let cfg: Config = f.config.load().unwrap();
         let home = name("home");
         assert_eq!(cfg.profiles.legacy_credential(&home), Some(SESSION));
-        let e = Entries::of(&cfg.profiles, &home);
+        let e = Entries::of(&cfg.profiles.stored(&home).unwrap()).unwrap();
         assert_eq!(
             (e.session.as_str(), e.social.as_str()),
             (SESSION, SOCIAL_SESSION)
         );
-        assert!(e.adopted());
         assert_eq!(
             cfg.account(&home).unwrap().username.as_deref(),
             Some("example.creator")
@@ -633,7 +494,7 @@ mod tests {
         })
         .unwrap();
         let cfg: Config = f.config.load().unwrap();
-        assert!(Entries::of(&cfg.profiles, &name("home")).adopted());
+        assert!(cfg.profiles.legacy_credential(&name("home")).is_some());
     }
 
     #[test]

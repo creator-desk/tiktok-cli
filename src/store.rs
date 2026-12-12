@@ -8,10 +8,11 @@
 //! - [`CLIENT_SECRET`]: the OAuth client's secret (`auth set-client`),
 //!   shared by every profile: one TikTok app signs in each account.
 //! - [`SESSION`] and [`SOCIAL_SESSION`]: a profile's two sign-ins, each a
-//!   `pk_cli_auth::oauth::TokenSet` as JSON, under `<profile>/session` and
-//!   `<profile>/social-session` ([`Entries::of`]). The profile that adopted
-//!   the sign-in from before profiles keeps the bare `session` and
-//!   `social-session` entries that version wrote.
+//!   `pk_cli_auth::oauth::TokenSet` as JSON, under `<storage name>/session`
+//!   and `<storage name>/social-session` ([`Entries::of`]). The storage name
+//!   is drawn when the profile is added and stays through a rename. The
+//!   profile that adopted the sign-in from before profiles keeps the bare
+//!   `session` and `social-session` entries that version wrote.
 //!
 //! A run with nothing stored reads no keychain item at all.
 //!
@@ -25,8 +26,8 @@ use std::sync::Arc;
 
 use pk_cli_auth::oauth::TokenSet;
 use pk_cli_auth::profile::Slot;
-use pk_cli_auth::vault::{self, KeyStore, Vault};
-use pk_cli_config::profile::{ProfileName, Profiles};
+use pk_cli_auth::vault::{self, Held, KeyStore, Vault};
+use pk_cli_config::profile::StoredProfile;
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
 
@@ -58,14 +59,14 @@ pub struct Entries {
 }
 
 impl Entries {
-    /// Profile `name`'s entries: `<name>/session` and
-    /// `<name>/social-session`, or for the profile that adopted the sign-in
-    /// from before profiles, the bare entries that version wrote.
-    pub fn of(profiles: &Profiles, name: &ProfileName) -> Entries {
-        Entries {
-            session: entry(profiles, name, SESSION),
-            social: entry(profiles, name, SOCIAL_SESSION),
-        }
+    /// `profile`'s entries, under its storage name, or for the profile that
+    /// adopted the sign-in from before profiles, the bare entries that version
+    /// wrote.
+    pub fn of(profile: &StoredProfile) -> Result<Entries, CliError> {
+        Ok(Entries {
+            session: entry(profile, SESSION)?,
+            social: entry(profile, SOCIAL_SESSION)?,
+        })
     }
 
     /// The bare entries 0.1 wrote.
@@ -75,20 +76,15 @@ impl Entries {
             social: SOCIAL_SESSION.into(),
         }
     }
-
-    /// Whether these are the adopted, pre-profiles entries.
-    pub fn adopted(&self) -> bool {
-        self.session == SESSION
-    }
 }
 
-/// `name`'s vault entry `entry`, by [`Slot::of`]. tiktok kept its sign-in in
-/// the vault before profiles too, so the adopted profile's slot is that
-/// bare entry rather than a keychain item of its own.
-fn entry(profiles: &Profiles, name: &ProfileName, entry: &str) -> String {
-    match Slot::of(profiles, name, entry) {
-        Slot::Vault(e) => e,
-        Slot::Keychain(_) => entry.to_string(),
+/// `profile`'s vault entry `entry`, by [`Slot::for_profile`]. tiktok kept its
+/// sign-in in the vault before profiles too, so the adopted profile's slot is
+/// that bare entry rather than a keychain item of its own.
+fn entry(profile: &StoredProfile, entry: &str) -> Result<String, CliError> {
+    match Slot::for_profile(profile, entry) {
+        Slot::Vault(e) => Ok(e.own()?.to_string()),
+        Slot::Keychain(_) => Ok(entry.to_string()),
     }
 }
 
@@ -141,18 +137,30 @@ impl Store {
         &self.vault
     }
 
+    fn remedied(&self, e: CliError) -> CliError {
+        remedied(e, self.vault.dir())
+    }
+
     pub fn client_secret(&self) -> Result<Option<Secret>, CliError> {
-        self.vault.get(CLIENT_SECRET).map_err(remedied)
+        self.vault.get(CLIENT_SECRET).map_err(|e| self.remedied(e))
     }
 
     pub fn set_client_secret(&self, secret: &Secret) -> Result<(), CliError> {
-        self.vault.put(CLIENT_SECRET, secret).map_err(remedied)
+        self.vault
+            .put(CLIENT_SECRET, secret)
+            .map_err(|e| self.remedied(e))
     }
 
     /// The stored sign-in, `None` when there is none. A present entry that
     /// does not read is an error, never `None`: treating it as absent would
     /// read as an unexplained logout.
     pub fn session(&self) -> Result<Option<TokenSet>, CliError> {
+        self.held_session()?.into_result()
+    }
+
+    /// The stored sign-in, for a command that replaces or removes it: one that
+    /// is lost is no error there, and a key that was not given is.
+    pub fn held_session(&self) -> Result<Held<TokenSet>, CliError> {
         self.tokens(&self.entries()?.session, "")
     }
 
@@ -166,6 +174,11 @@ impl Store {
     }
 
     pub fn social_session(&self) -> Result<Option<TokenSet>, CliError> {
+        self.held_social_session()?.into_result()
+    }
+
+    /// [`held_session`](Self::held_session) for comments.
+    pub fn held_social_session(&self) -> Result<Held<TokenSet>, CliError> {
         self.tokens(&self.entries()?.social, " --comments")
     }
 
@@ -181,24 +194,33 @@ impl Store {
         self.vault.delete(&self.entries()?.social)
     }
 
-    fn tokens(&self, entry: &str, login_flag: &str) -> Result<Option<TokenSet>, CliError> {
-        let Some(text) = self.vault.get(entry).map_err(remedied)? else {
-            return Ok(None);
-        };
-        serde_json::from_str(text.expose()).map(Some).map_err(|_| {
-            CliError::Auth("the stored sign-in does not read".into())
-                .because(Reason::CredentialUnreadable)
-                .with_remedy(format!(
-                    "`{}`; the new sign-in replaces it",
-                    crate::cmd(&format!("auth login{login_flag}"))
-                ))
-        })
+    fn tokens(&self, entry: &str, login_flag: &str) -> Result<Held<TokenSet>, CliError> {
+        let held = self.vault.held_json(entry).map_err(|e| self.remedied(e))?;
+        Ok(held.map_lost(|e| match e.remedy() {
+            Some(vault::REMEDY_DELETE_ENTRY) => {
+                CliError::Auth("the stored sign-in does not read".into())
+                    .because(Reason::CredentialUnreadable)
+                    .with_remedy(format!(
+                        "`{}`; the new sign-in replaces it",
+                        crate::cmd(&format!("auth login{login_flag}"))
+                    ))
+            }
+            _ => self.remedied(e),
+        }))
+    }
+
+    /// Whether a sign-in could be stored, asked before one starts or a secret
+    /// is read: it reads the vault's key where there is one.
+    pub fn before_signin(&self) -> Result<(), CliError> {
+        self.vault.before_signin().map_err(|e| self.remedied(e))
     }
 
     fn set_tokens(&self, entry: &str, tokens: &TokenSet) -> Result<(), CliError> {
         let text = serde_json::to_string(tokens)
             .map_err(|_| CliError::Other("the sign-in did not serialize".into()))?;
-        self.vault.put(entry, &Secret::new(text)).map_err(remedied)
+        self.vault
+            .put(entry, &Secret::new(text))
+            .map_err(|e| self.remedied(e))
     }
 
     pub fn has_client_secret(&self) -> Result<bool, CliError> {
@@ -253,7 +275,9 @@ impl Store {
 }
 
 /// The vault's errors with tiktok's own commands as their remedies.
-fn remedied(e: CliError) -> CliError {
+/// `vault` is the vault's directory: with its key lost no command lists or
+/// removes an entry that no profile has.
+pub fn remedied(e: CliError, vault: &std::path::Path) -> CliError {
     match e.remedy() {
         Some(vault::REMEDY_DELETE_ENTRY) => e
             .with_remedy(format!(
@@ -263,8 +287,10 @@ fn remedied(e: CliError) -> CliError {
             .because(Reason::CredentialUnreadable),
         Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
             "`{}` for each profile removes its sign-ins; the last one also removes the client \
-             secret and the key; then set the client and sign in again",
-            crate::cmd("auth logout --forget")
+             secret and the key; then set the client and sign in again. If the key is still lost \
+             then, delete the files in {}, which removes every sign-in kept there",
+            crate::cmd("auth logout --forget"),
+            vault.display()
         )),
         _ => e,
     }
@@ -350,6 +376,7 @@ fn test_vault_dir() -> Result<PathBuf, CliError> {
 mod tests {
     use super::*;
     use pk_cli_auth::vault::MemoryKeys;
+    use pk_cli_config::profile::{ProfileName, Profiles};
 
     fn tmp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("tiktok-store-{name}-{}", std::process::id()));
@@ -390,8 +417,10 @@ mod tests {
         let mut profiles = Profiles::new();
         let work = ProfileName::parse("work").unwrap();
         profiles.add(work.clone());
+        let work = profiles.stored(&work).unwrap();
+        let entry = work.storage().entry(SESSION);
         let store = Store::with_vault(Vault::new(MemoryKeys::new(), &dir))
-            .for_profile(Entries::of(&profiles, &work));
+            .for_profile(Entries::of(&work).unwrap());
         assert!(store.session().unwrap().is_none());
         assert!(!store.has_session().unwrap());
         let t: TokenSet = serde_json::from_value(serde_json::json!({
@@ -407,12 +436,9 @@ mod tests {
             store.session().unwrap().unwrap().access_token,
             "synthetic-access"
         );
-        assert!(store.vault().contains("work/session").unwrap());
+        assert!(store.vault().contains(&entry).unwrap());
         assert!(!store.vault().contains(SESSION).unwrap());
-        store
-            .vault()
-            .put("work/session", &Secret::new("{nope"))
-            .unwrap();
+        store.vault().put(&entry, &Secret::new("{nope")).unwrap();
         let e = store.session().unwrap_err();
         assert_eq!(e.exit_code(), 3);
         assert!(!e.to_string().contains("nope"));

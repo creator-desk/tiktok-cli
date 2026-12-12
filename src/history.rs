@@ -1,6 +1,6 @@
 //! What this machine has sent to TikTok: one record per `posts create`, in
-//! a file per profile beside the config (owner-only): `history-<profile>.json`,
-//! or `history.json` for the profile that adopted the sign-in from before
+//! a file per profile beside the config (owner-only): `history-<storage
+//! name>.json`, or `history.json` for the profile that adopted the sign-in from before
 //! profiles, which keeps the history that version wrote. It keeps the same video
 //! from going up twice by accident, lets `posts status` name a post by its
 //! file, and remembers the publish id TikTok answers before a post has an
@@ -9,8 +9,9 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use pk_cli_config::profile::StoredProfile;
 use pk_cli_core::private_file::{self, Replace};
-use pk_cli_core::CliError;
+use pk_cli_core::{CliError, StorageName};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -40,51 +41,61 @@ pub struct History {
     path: PathBuf,
 }
 
+const PREFIX: &str = "history-";
+const SUFFIX: &str = ".json";
+
+fn dir_of(config: &Path) -> &Path {
+    config.parent().unwrap_or(Path::new("."))
+}
+
 impl History {
-    /// Profile `profile`'s history beside `config`
-    /// (`~/.config/tiktok/config.json`); `adopted` for the profile that
-    /// adopted the sign-in from before profiles.
-    pub fn beside(config: &Path, profile: &str, adopted: bool) -> History {
-        let dir = config.parent().unwrap_or(Path::new("."));
-        let file = if adopted {
-            "history.json".to_string()
-        } else {
-            format!("history-{profile}.json")
-        };
+    /// `profile`'s history beside `config` (`~/.config/tiktok/config.json`):
+    /// under its storage name, or the one 0.1 kept for the profile that adopted
+    /// the sign-in from before profiles.
+    pub fn of(config: &Path, profile: &StoredProfile) -> History {
+        match profile.legacy_credential() {
+            Some(_) => History::before_profiles(config),
+            None => History::under(config, profile.storage()),
+        }
+    }
+
+    /// The history kept under `storage`, whether or not a profile has it.
+    pub fn under(config: &Path, storage: &StorageName) -> History {
         History {
-            path: dir.join(file),
+            path: dir_of(config).join(format!("{PREFIX}{storage}{SUFFIX}")),
         }
     }
 
     /// The history 0.1 kept, `history.json`: the adopted profile's.
     pub fn before_profiles(config: &Path) -> History {
-        History::beside(config, "", true)
+        History {
+            path: dir_of(config).join("history.json"),
+        }
+    }
+
+    /// Every storage name a history beside `config` is kept under.
+    pub fn storage_names(config: &Path) -> Result<Vec<StorageName>, CliError> {
+        let dir = dir_of(config);
+        let failed = |e: std::io::Error| CliError::Other(format!("listing {}: {e}", dir.display()));
+        let files = match std::fs::read_dir(dir) {
+            Ok(files) => files,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(failed(e)),
+        };
+        let mut names = Vec::new();
+        for file in files {
+            let file = file.map_err(failed)?.file_name();
+            let storage = file
+                .to_str()
+                .and_then(|f| f.strip_prefix(PREFIX)?.strip_suffix(SUFFIX))
+                .and_then(|s| StorageName::parse(s).ok());
+            names.extend(storage);
+        }
+        Ok(names)
     }
 
     pub fn path(&self) -> &Path {
         &self.path
-    }
-
-    /// Move this history to `to`'s file, for `profiles rename`. Nothing to
-    /// move is not an error; a history already at `to` is, since one would
-    /// overwrite the other.
-    pub fn move_to(&self, to: &History) -> Result<(), CliError> {
-        if self.path == to.path || !self.path.exists() {
-            return Ok(());
-        }
-        if to.path.exists() {
-            return Err(CliError::Usage(format!(
-                "{} exists already; move it aside first",
-                to.path.display()
-            )));
-        }
-        std::fs::rename(&self.path, &to.path).map_err(|e| {
-            CliError::Other(format!(
-                "moving {} to {}: {e}",
-                self.path.display(),
-                to.path.display()
-            ))
-        })
     }
 
     /// Remove this history, for `profiles remove`. Whether there was one.
@@ -172,16 +183,28 @@ pub fn file_sha256(path: &Path) -> Result<String, CliError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pk_cli_config::profile::{ProfileName, Profiles};
+
+    fn name(s: &str) -> ProfileName {
+        ProfileName::parse(s).unwrap()
+    }
 
     #[test]
     fn records_are_added_replaced_and_found() {
         let dir = std::env::temp_dir().join(format!("tiktok-history-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let h = History::beside(&dir.join("config.json"), "work", false);
-        assert!(h.path().ends_with("history-work.json"));
-        assert!(History::beside(&dir.join("config.json"), "home", true)
-            .path()
-            .ends_with("history.json"));
+        let config = dir.join("config.json");
+        assert!(History::storage_names(&config).unwrap().is_empty());
+        let mut profiles = Profiles::new();
+        let (work, home) = (name("work"), name("home"));
+        profiles.add(work.clone());
+        profiles.adopt_legacy(home.clone(), "session").unwrap();
+        let work = profiles.stored(&work).unwrap();
+        let h = History::of(&config, &work);
+        let file = format!("history-{}.json", work.storage());
+        assert_eq!(h.path(), dir.join(file));
+        let adopted = History::of(&config, &profiles.stored(&home).unwrap());
+        assert_eq!(adopted.path(), dir.join("history.json"));
         assert!(h.records().unwrap().is_empty());
         let mut r = Record {
             publish_id: "v_inbox_file~v2.1".into(),
@@ -196,6 +219,11 @@ mod tests {
         r.status = "draft".into();
         h.put(&r).unwrap();
         assert_eq!(h.records().unwrap().len(), 1);
+        // The adopted one, and a file that is no history, are not listed.
+        adopted.put(&r).unwrap();
+        std::fs::write(dir.join("history-.json"), "[]").unwrap();
+        let listed = History::storage_names(&config).unwrap();
+        assert_eq!(listed, [work.storage().clone()]);
         assert_eq!(h.by_hash("00ff").unwrap().unwrap().status, "draft");
         assert!(h.by_publish_id("v_inbox_file~v2.1").unwrap().is_some());
         assert!(h.by_hash("abcd").unwrap().is_none());

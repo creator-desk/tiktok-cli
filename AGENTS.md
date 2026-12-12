@@ -16,7 +16,7 @@ creator-portal does, and fails on a `null` anywhere but a count.
 |---|---|
 | `src/cli.rs` | The command tree |
 | `src/commands/mod.rs` | Dispatch, `needs_profile` (which commands require `--profile`, checked before anything else), `Ctx` (config, the profile, vault, lock, hosts, both sessions) |
-| `src/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt`: cli-common's command with tiktok's `ProfileHost` (vault entries, history file, the adopted pre-profiles sign-in) |
+| `src/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt\|leftovers`: cli-common's command with tiktok's `ProfileHost` (vault entries, history file, the adopted pre-profiles sign-in) |
 | `src/commands/auth.rs` | `auth *`: the Login Kit sign-in, the comments sign-in (dynamic registration), status, logout, the app's credentials |
 | `src/commands/posts.rs` | `posts create\|status\|list\|get`: the plan, creator_info checks, the chunked upload, the status poll |
 | `src/commands/comments.rs` | `comments list\|unanswered\|reply`: threads read from TikTok, turned into the profile's comments, the reply and its read-back |
@@ -38,9 +38,16 @@ creator-portal does, and fails on a `null` anywhere but a count.
   (`config::update`, the locked read-modify-write), never load then save.
   Network and keychain work comes first; the closure re-checks what that
   work relied on.
-- A post history moves, goes and gains a post's first record only under the
-  config's lock (`Host::settle_history`, `Ctx::record_post`), so it is never
-  written under a name that is gone. That record comes before the upload.
+- A post history goes and gains a post's first record only under the config's
+  lock (`Host::settle_history`, `Ctx::record_post`), so it never outlives its
+  profile. That record comes before the upload.
+- What a profile keeps is keyed by its storage name
+  (`StoredProfile::storage`), never by the profile's name, which can be
+  another profile's after a rename. A command looks its profile up once
+  (`Ctx::profile`) and checks it with `name_now` before it writes.
+- A key the keychain did not give (`CliError::key_not_given`) is not a lost
+  sign-in: the command stops with nothing changed. `auth logout` goes through
+  `sign_out`, which reads, revokes and deletes in cli-common's order.
 - Every command that touches an account or its credentials requires
   `--profile <NAME>` (cli-common DESIGN.md §2.5): no default profile, no
   `TIKTOK_PROFILE`, no config value that picks one, a lone profile never

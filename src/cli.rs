@@ -69,8 +69,8 @@ pub enum Command {
     #[command(subcommand)]
     Config(ConfigCmd),
     /// The profiles on this machine, one per TikTok account: list, add,
-    /// rename, remove, and adopt the sign-in from before profiles. Needs no
-    /// --profile.
+    /// rename, remove, adopt the sign-in from before profiles, and list or
+    /// remove what no profile has (leftovers). Needs no --profile.
     #[command(subcommand)]
     Profiles(ProfilesCommand),
     /// Update to the latest release from GitHub.

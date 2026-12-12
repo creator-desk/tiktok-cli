@@ -116,6 +116,19 @@ impl Env {
         ]
     }
 
+    /// Where what `work` keeps is stored.
+    fn storage(&self) -> String {
+        let path = self.config.join("tiktok").join("config.json");
+        let cfg: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let name = &cfg["profiles"][PROFILE]["storage_name"];
+        name.as_str().unwrap().to_string()
+    }
+
+    /// The vault entry of `work`'s posting sign-in.
+    fn session_entry(&self) -> String {
+        format!("{}/session", self.storage())
+    }
+
     /// `tiktok --profile work`.
     fn tt(&self) -> Command {
         self.tt_as(PROFILE)
@@ -662,11 +675,13 @@ fn profiles_keep_their_sign_ins_apart() {
 /// level of the config, no profiles.
 fn lay_out_0_1(env: &Env) {
     let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
-    let session = vault.get("work/session").unwrap().unwrap();
+    let entry = env.session_entry();
+    let session = vault.get(&entry).unwrap().unwrap();
     vault.put("session", &session).unwrap();
-    vault.delete("work/session").unwrap();
+    vault.delete(&entry).unwrap();
     edit_config(env, |top| {
-        let account = top["profiles"]["work"].as_object().unwrap().clone();
+        let mut account = top["profiles"]["work"].as_object().unwrap().clone();
+        account.remove("storage_name").unwrap();
         top.remove("profiles");
         top.remove("config_version");
         top.extend(account);
@@ -850,7 +865,7 @@ fn adopt_names_the_sign_in_from_before_profiles() {
     assert_eq!(env.json_as("home", &["account"])["handle"], "pixel.example");
     // The entry stayed where it was.
     assert!(vault.contains("session").unwrap());
-    assert!(!vault.contains("home/session").unwrap());
+    assert_eq!(vault.names().unwrap(), ["client-secret", "session"]);
     // Adopting again changes nothing; under another name it is refused.
     let v: Value = serde_json::from_slice(
         &env.bare()
@@ -883,13 +898,14 @@ fn forget_keeps_a_sign_in_from_before_profiles_no_profile_adopted() {
     let env = Env::signed_in();
     // A 0.1 sign-in, not adopted yet, beside the new profile's.
     let vault = tiktok::store::test_vault(&env.config.join("tiktok").join("vault"));
-    let session = vault.get("work/session").unwrap().unwrap();
+    let entry = env.session_entry();
+    let session = vault.get(&entry).unwrap().unwrap();
     vault.put("session", &session).unwrap();
 
     let out = env.json(&["auth", "logout", "--forget"]);
     assert_eq!(out["unadopted_sign_in_kept"], true);
     assert_eq!(out["entries_cleared"], 0);
-    assert!(!vault.contains("work/session").unwrap());
+    assert!(!vault.contains(&entry).unwrap());
     // The earlier sign-in and the app's secret are still there, and adopting
     // it works.
     assert!(vault.contains("session").unwrap());
@@ -1026,24 +1042,28 @@ fn profiles_add_names_adopt_while_0_1_left_something() {
     assert!(!add("five").contains("adopt"));
 }
 
+/// A rename meanwhile is no obstacle, and the post lands in the same history. A
+/// removal stops the post before the upload and leaves no history.
 #[test]
-fn a_post_stops_before_the_upload_when_its_profile_goes_meanwhile() {
+fn a_post_follows_a_rename_and_stops_when_its_profile_goes_meanwhile() {
     for change in [
         &["profiles", "rename", "work", "home"][..],
         &["profiles", "remove", "work", "--force"],
     ] {
         let env = Env::signed_in();
-        let dir = env.config.join("tiktok");
-        // An earlier post, so there is a history to move or remove.
-        let first = env.video(1_000);
-        env.json(&[
-            "posts",
-            "create",
-            first.to_str().unwrap(),
-            "--draft",
-            "--force",
-        ]);
-        assert!(dir.join("history-work.json").exists());
+        let history = env
+            .config
+            .join("tiktok")
+            .join(format!("history-{}.json", env.storage()));
+        let post = |video: &std::path::Path| {
+            let mut cmd = env.tt();
+            cmd.args(["posts", "create"]).arg(video);
+            cmd.args(["--draft", "--force", "--json"]);
+            cmd
+        };
+        // An earlier post, so there is a history to remove.
+        post(&env.video(1_000)).assert().success();
+        assert!(history.exists());
         let uploads = env.mock.state.lock().unwrap().ranges.len();
 
         let mut run = env.bare();
@@ -1052,27 +1072,175 @@ fn a_post_stops_before_the_upload_when_its_profile_goes_meanwhile() {
             run.assert().success();
         }));
         let video = env.video(2_000);
-        let e = env.fails(
-            &[
-                "posts",
-                "create",
-                video.to_str().unwrap(),
-                "--draft",
-                "--force",
-            ],
-            1,
-        );
-        assert!(e["error"]["message"].as_str().unwrap().contains("renamed"));
-        assert_eq!(env.mock.state.lock().unwrap().ranges.len(), uploads);
-        assert!(!dir.join("history-work.json").exists());
-        let moved = std::fs::read_to_string(dir.join("history-home.json"));
+        let second = post(&video).assert();
+        let sent = env.mock.state.lock().unwrap().ranges.len() - uploads;
         if change[1] == "rename" {
-            // The earlier record followed the name, alone.
-            let records: Value = serde_json::from_str(&moved.unwrap()).unwrap();
-            assert_eq!(records.as_array().unwrap().len(), 1);
+            second.success();
+            assert_eq!(sent, 1);
+            let records = std::fs::read_to_string(&history).unwrap();
+            let records: Value = serde_json::from_str(&records).unwrap();
+            // The mock gives both posts one publish id, so the second record
+            // is in the first one's place.
+            let sha = tiktok::history::file_sha256(&video).unwrap();
+            assert_eq!(records[0]["sha256"], sha);
+            assert_eq!(records[0]["status"], "draft");
         } else {
-            assert!(moved.is_err());
+            let out = second.code(1);
+            let said = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+            assert!(said.contains("nothing was sent to TikTok"));
+            assert_eq!(sent, 0);
+            assert!(!history.exists());
         }
+    }
+}
+
+/// `--revoke` with TikTok refusing it: signed out here, exit 1, and the answer
+/// names what may still work there.
+#[test]
+fn a_revocation_tiktok_does_not_confirm_is_exit_1_and_signed_out() {
+    let env = Env::signed_in();
+    env.mock.state.lock().unwrap().refuses_revocation = true;
+    let out = env
+        .tt()
+        .args(["auth", "logout", "--revoke", "--json"])
+        .assert()
+        .code(1);
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_eq!(v["removed"], serde_json::json!(["posting"]));
+    assert_eq!(v["not_revoked"], serde_json::json!(["posting"]));
+    assert_eq!(v["error"]["reason"], "not_revoked");
+    assert_eq!(env.json(&["auth", "status"])["posting"]["signed_in"], false);
+
+    // Confirmed, it is exit 0 and no error.
+    let env = Env::signed_in();
+    let v = env.json(&["auth", "logout", "--revoke"]);
+    assert_eq!(v["revoked"], serde_json::json!(["posting"]));
+    assert!(v.get("error").is_none() && v["not_revoked"] == serde_json::json!([]));
+}
+
+/// What TikTok did not confirm is said with a later step's failure too: the
+/// logout run again finds nothing to revoke.
+#[test]
+fn a_later_failure_does_not_hide_what_was_not_revoked() {
+    let env = Env::signed_in();
+    let config = env.config.join("tiktok").join("config.json");
+    {
+        let mut tiktok = env.mock.state.lock().unwrap();
+        tiktok.refuses_revocation = true;
+        tiktok.on_refusal = Some(Box::new(move || std::fs::write(config, "{nope").unwrap()));
+    }
+    let out = env
+        .tt()
+        .args(["auth", "logout", "--revoke", "--json"])
+        .assert()
+        .failure();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_ne!(v["error"]["reason"], "not_revoked", "{v}");
+    let said = v["error"]["message"].as_str().unwrap();
+    assert!(
+        said.contains("posting sign-in is revoked") && said.contains("remove the app in TikTok"),
+        "{said}"
+    );
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("warning: TikTok did not confirm"), "{err}");
+}
+
+/// A sign-in another run stores while a logout waits is revoked too, with the
+/// app and the comments client as they are by then: there was neither before.
+#[test]
+fn a_sign_in_stored_during_a_logout_is_revoked_with_its_own_client() {
+    for login in [&[][..], &["--comments"]] {
+        let env = Env::new().with_client();
+        let dir = env.config.join("tiktok");
+        let config = std::fs::read(dir.join("config.json")).unwrap();
+        let files = || -> std::collections::BTreeSet<_> {
+            let all = std::fs::read_dir(dir.join("vault")).unwrap();
+            all.map(|f| f.unwrap().path()).collect()
+        };
+        let before = files();
+        env.sign_in(login);
+        let mut new = files();
+        new.retain(|f| !before.contains(f) && f.extension().is_some_and(|x| x == "pkv"));
+        assert_eq!(new.len(), 1, "{new:?}");
+        let entry = new.pop_first().unwrap();
+        let (sealed, signed_in) = (
+            std::fs::read(&entry).unwrap(),
+            std::fs::read(dir.join("config.json")).unwrap(),
+        );
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::write(dir.join("config.json"), &config).unwrap();
+
+        let mut cmd = StdCommand::new(support_bin::path());
+        for (k, v) in env.vars() {
+            cmd.env(k, v);
+        }
+        cmd.args(["--profile", PROFILE, "auth", "logout", "--revoke", "--json"]);
+        let lock = pk_cli_auth::refresh_lock::RefreshLock::at(dir.join("token-refresh.lock"));
+        let child = lock
+            .hold(|| {
+                let mut child = cmd
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                // It looked, found nothing, and waits for the lock.
+                let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+                assert!(err.any(|l| l.unwrap().contains("waiting up to")));
+                std::fs::write(&entry, &sealed).unwrap();
+                std::fs::write(dir.join("config.json"), &signed_in).unwrap();
+                Ok((child, err))
+            })
+            .unwrap();
+        let out = child.0.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["revoked"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["not_revoked"], serde_json::json!([]), "{v}");
+        assert!(out.status.success() && !entry.exists());
+    }
+}
+
+/// The vault's key is asked for before a secret is read, the client is
+/// registered or an address to sign in at is printed.
+#[test]
+fn what_could_not_be_stored_is_not_asked_for() {
+    let env = Env::new().with_client();
+    let key = env.config.join("tiktok/test-keys/vault-key");
+    std::fs::remove_file(&key).unwrap();
+    std::fs::create_dir(&key).unwrap();
+    let before = env.mock.requests().len();
+    // Nothing on standard input: read first, it would be exit 2.
+    for args in [
+        &["auth", "set-client", "--stdin"][..],
+        &["auth", "login", "--no-browser"],
+        &["auth", "login", "--no-browser", "--comments"],
+    ] {
+        let out = env.tt().args(args).arg("--json").assert().code(1);
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(v["error"]["reason"], "key_not_read", "{args:?}: {v}");
+        let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(!err.contains("state="), "{args:?}: {err}");
+    }
+    assert_eq!(env.mock.requests().len(), before);
+}
+
+/// A keychain that does not give the key says nothing of the sign-ins, so
+/// `status --check` calls neither lapsed.
+#[test]
+fn a_check_without_the_key_is_the_keychains_error() {
+    for login in [&[][..], &["--comments"]] {
+        let env = Env::new().with_client();
+        env.sign_in(login);
+        // A key file that does not read stands in for a denied dialog.
+        let key = env
+            .config
+            .join("tiktok")
+            .join("test-keys")
+            .join("vault-key");
+        std::fs::remove_file(&key).unwrap();
+        std::fs::create_dir(&key).unwrap();
+        let v = env.fails(&["auth", "status", "--check"], 1);
+        assert_eq!(v["error"]["reason"], "key_not_read");
+        assert!(v.get("session_valid").is_none() && v.get("posting").is_none());
     }
 }
 

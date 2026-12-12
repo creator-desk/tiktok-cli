@@ -51,12 +51,15 @@ pub struct State {
     pub created: Vec<Value>,
     /// The refresh token is refused.
     pub refresh_revoked: bool,
+    pub refuses_revocation: bool,
     /// creator_info answers the daily cap.
     pub capped: bool,
     /// The MCP session the server knows.
     pub session: Option<String>,
     /// Run once while a post's init is being answered.
     pub on_init: Option<Box<dyn FnOnce() + Send>>,
+    /// Run once while a revocation is being refused.
+    pub on_refusal: Option<Box<dyn FnOnce() + Send>>,
 }
 
 pub struct Mock {
@@ -250,6 +253,12 @@ fn route(req: &Req, state: &Arc<Mutex<State>>, root: &str) -> Answer {
     }
     match (req.method.as_str(), p.as_str()) {
         ("POST", "/v2/oauth/token/") => return token(req, &mut s),
+        ("POST", "/v2/oauth/revoke/") if s.refuses_revocation => {
+            if let Some(run) = s.on_refusal.take() {
+                run();
+            }
+            return answer(400, r#"{"error":"invalid_request"}"#);
+        }
         ("POST", "/v2/oauth/revoke/") => return answer(200, "{}"),
         ("PUT", x) if x.starts_with("/upload/") => return upload(req, &mut s),
         _ => {}
