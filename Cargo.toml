@@ -22,13 +22,13 @@ path = "src/main.rs"
 
 [dependencies]
 # Every pk-cli-* on one cli-common tag.
-pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0", features = ["reqwest"] }
-pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
-pk-cli-social = { git = "https://github.com/piekstra/cli-common", tag = "v0.51.0" }
+pk-cli-core = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0", features = ["reqwest"] }
+pk-cli-secrets = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-config = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-selfupdate = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-auth = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-http = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
+pk-cli-social = { git = "https://github.com/piekstra/cli-common", tag = "v0.56.0" }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 serde = { version = "1", features = ["derive"] }

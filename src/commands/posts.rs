@@ -207,8 +207,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
     }
     let sha = history::file_sha256(&a.video)?;
     let history = ctx.history()?;
-    let (profile, cfg) = ctx.account()?;
-    let entries = ctx.entries()?;
+    let (_, cfg) = ctx.account()?;
     if !a.again {
         if let Some(prev) = history.by_hash(&sha)? {
             return Err(CliError::Usage(format!(
@@ -332,7 +331,7 @@ fn create(ctx: &Ctx, a: &CreateArgs) -> Result<(), CliError> {
         ..Record::default()
     };
     // The video goes only after this: stopped here, TikTok has no post.
-    ctx.record_post(&profile, &entries, &cfg, &record, a.again)
+    ctx.record_post(ctx.profile()?, &cfg, &record, a.again)
         .inspect_err(|_| eprintln!("note: nothing was sent to TikTok"))?;
     dto["publish_id"] = json!(publish_id);
 

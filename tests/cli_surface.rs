@@ -93,6 +93,7 @@ const COMMANDS: &[&str] = &[
     "profiles rename",
     "profiles remove",
     "profiles adopt",
+    "profiles leftovers",
     "self-update",
     "completions",
     "info",

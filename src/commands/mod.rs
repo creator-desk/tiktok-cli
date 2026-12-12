@@ -10,11 +10,12 @@ pub mod setup;
 pub mod social;
 
 use std::path::PathBuf;
+use std::sync::OnceLock;
 
 use clap::CommandFactory;
 use pk_cli_auth::refresh_lock::RefreshLock;
 use pk_cli_config::profile::command::ProfilesCommand;
-use pk_cli_config::profile::{ProfileArg, ProfileName};
+use pk_cli_config::profile::{ProfileArg, ProfileName, StoredProfile};
 use pk_cli_config::ConfigStore;
 use pk_cli_core::{CliError, CommonArgs, Reason};
 use pk_cli_http::BlockingTransport;
@@ -117,6 +118,9 @@ pub struct Ctx {
     pub common: CommonArgs,
     pub store_cfg: ConfigStore,
     pub profile_arg: ProfileArg,
+    /// The profile, once it was looked up: one run acts on one profile, also
+    /// when another command renames it or gives its name to another meanwhile.
+    profile: OnceLock<StoredProfile>,
 }
 
 impl Ctx {
@@ -125,47 +129,47 @@ impl Ctx {
             common,
             store_cfg: ConfigStore::new(BIN).with_override(config),
             profile_arg,
+            profile: OnceLock::new(),
         }
     }
 
     /// The profile named by `--profile`, which must be configured: exit 2
-    /// listing the profiles otherwise. Reads the config file only.
-    pub fn profile(&self) -> Result<ProfileName, CliError> {
+    /// listing the profiles otherwise. Reads the config file only, once.
+    pub fn profile(&self) -> Result<&StoredProfile, CliError> {
+        if let Some(profile) = self.profile.get() {
+            return Ok(profile);
+        }
         let cfg = self.config()?;
         let name = self.profile_arg.require(&cfg.profiles, BIN)?;
         crate::set_profile(name.as_str());
-        Ok(name)
+        let stored = cfg.profiles.stored(&name)?;
+        Ok(self.profile.get_or_init(|| stored))
     }
 
-    /// The profile's account settings.
+    /// The name the profile has now, and its account settings.
     pub fn account(&self) -> Result<(ProfileName, Account), CliError> {
-        let name = self.profile()?;
-        let account = self.config()?.account(&name)?;
+        let profile = self.profile()?;
+        let cfg = self.config()?;
+        let name = name_now(&cfg, profile)?;
+        let account = cfg.account(&name)?;
         Ok((name, account))
     }
 
-    /// Change profile `name`'s account settings, and answer them as saved.
-    /// `entries` is where the work before this kept the profile's sign-ins:
-    /// a profile renamed, removed or added again since is refused.
+    /// Change `profile`'s account settings, and answer them as saved with the
+    /// name it has now. One removed since it was read is refused, also when one
+    /// of that name was added again.
     pub fn update_account(
         &self,
-        name: &ProfileName,
-        entries: &Entries,
+        profile: &StoredProfile,
         f: impl FnOnce(&mut Account) -> Result<(), CliError>,
-    ) -> Result<Account, CliError> {
+    ) -> Result<(ProfileName, Account), CliError> {
         self.update_config(|cfg| {
-            same_profile(cfg, name, entries)?;
-            let mut account = cfg.account(name)?;
+            let name = name_now(cfg, profile)?;
+            let mut account = cfg.account(&name)?;
             f(&mut account)?;
-            cfg.set_account(name, &account)?;
-            Ok(account)
+            cfg.set_account(&name, &account)?;
+            Ok((name, account))
         })
-    }
-
-    /// Where the profile's sign-ins are kept.
-    pub fn entries(&self) -> Result<Entries, CliError> {
-        let name = self.profile()?;
-        Ok(Entries::of(&self.config()?.profiles, &name))
     }
 
     pub fn json(&self) -> bool {
@@ -192,13 +196,7 @@ impl Ctx {
 
     /// The profile's post history beside the config.
     pub fn history(&self) -> Result<History, CliError> {
-        let name = self.profile()?;
-        let adopted = self.entries()?.adopted();
-        Ok(History::beside(
-            &self.store_cfg.path()?,
-            name.as_str(),
-            adopted,
-        ))
+        Ok(History::of(&self.store_cfg.path()?, self.profile()?))
     }
 
     /// Whether 0.1 left a sign-in or a post history that no profile has
@@ -224,28 +222,26 @@ impl Ctx {
     }
 
     /// Write a post's first record, before its video is uploaded, in one
-    /// step under the config's lock: only while the profile is still the one
-    /// the post was made for, under the same name and signed in to the same
-    /// account, and (unless `again`) no other run has just sent the same
-    /// video. `profiles rename` and `remove` move or delete the history
-    /// under that lock too, so a record never lands under a name that is gone.
+    /// step under the config's lock: only while the profile is still there and
+    /// signed in to the account the post was made for, and (unless `again`) no
+    /// other run has just sent the same video. `profiles remove` deletes the
+    /// history under that lock too, so a record never outlives its profile.
     pub fn record_post(
         &self,
-        name: &ProfileName,
-        entries: &Entries,
+        profile: &StoredProfile,
         account: &Account,
         record: &Record,
         again: bool,
     ) -> Result<(), CliError> {
         let path = self.store_cfg.path()?;
         self.update_config(|cfg| {
-            same_profile(cfg, name, entries)?;
-            if cfg.account(name)?.open_id != account.open_id {
+            let name = name_now(cfg, profile)?;
+            if cfg.account(&name)?.open_id != account.open_id {
                 return Err(CliError::Other(format!(
                     "profile `{name}` was signed in to another account while this command ran"
                 )));
             }
-            let history = History::beside(&path, name.as_str(), entries.adopted());
+            let history = History::of(&path, profile);
             if !again && history.by_hash(&record.sha256)?.is_some() {
                 return Err(CliError::Usage(
                     "another run sent this video meanwhile; pass --again to send it again".into(),
@@ -255,20 +251,15 @@ impl Ctx {
         })
     }
 
-    /// Update the record of a post TikTok already has, wherever a rename
-    /// took it. The post is made and its first record kept, so a record that
-    /// cannot be updated is a warning, never a failure a caller would retry.
+    /// Update the record of a post TikTok already has. The post is made and its
+    /// first record kept, so a record that cannot be updated is a warning,
+    /// never a failure a caller would retry.
     pub fn update_post(&self, record: &Record) {
         let updated = self.store_cfg.path().and_then(|path| {
+            let profile = self.profile()?;
             self.update_config(|cfg| {
-                for name in cfg.profiles.names() {
-                    let adopted = Entries::of(&cfg.profiles, name).adopted();
-                    let history = History::beside(&path, name.as_str(), adopted);
-                    if history.by_publish_id(&record.publish_id)?.is_some() {
-                        return history.put(record);
-                    }
-                }
-                Err(CliError::NotFound("its profile was removed".into()))
+                name_now(cfg, profile)?;
+                History::of(&path, profile).put(record)
             })
         });
         if let Err(e) = updated {
@@ -288,7 +279,7 @@ impl Ctx {
     /// The vault, its sign-ins those of the profile. Opening it reads no
     /// keychain item.
     pub fn profile_store(&self) -> Result<Store, CliError> {
-        Ok(Store::open()?.for_profile(self.entries()?))
+        Ok(Store::open()?.for_profile(Entries::of(self.profile()?)?))
     }
 
     /// The renewal lock: tiktok's own, or a test's beside its config.
@@ -416,18 +407,18 @@ impl Ctx {
     }
 }
 
-/// Refuse when profile `name` is no longer the one whose sign-ins are at
-/// `entries`: another run renamed or removed it while this one waited.
-pub fn same_profile(cfg: &Config, name: &ProfileName, entries: &Entries) -> Result<(), CliError> {
-    if cfg.profiles.contains(name) && Entries::of(&cfg.profiles, name) == *entries {
-        return Ok(());
-    }
-    Err(CliError::Other(format!(
-        "profile `{name}` was renamed or removed while this command ran; its settings are unchanged"
-    ))
-    .with_remedy(format!(
-        "`{BIN} profiles list`, then run this again with the profile's name now"
-    )))
+/// The name `profile` has now. An error when another run removed it while this
+/// one waited.
+pub fn name_now(cfg: &Config, profile: &StoredProfile) -> Result<ProfileName, CliError> {
+    cfg.profiles.holder(profile).map_err(|_| {
+        CliError::Other(format!(
+            "profile `{}` was removed while this command ran",
+            profile.name()
+        ))
+        .with_remedy(format!(
+            "`{BIN} profiles list` shows the profiles there are"
+        ))
+    })
 }
 
 /// The hosts a run talks to.
@@ -481,10 +472,10 @@ mod tests {
             .with_lock_dir(&dir);
         let name = |s: &str| ProfileName::parse(s).unwrap();
         let (work, home) = (name("work"), name("home"));
-        let entries = ctx
+        let stored = ctx
             .update_config(|cfg| {
                 cfg.profiles.add(work.clone());
-                Ok(Entries::of(&cfg.profiles, &work))
+                cfg.profiles.stored(&work)
             })
             .unwrap();
         let account = Account::default();
@@ -494,7 +485,7 @@ mod tests {
             status: "uploading".into(),
             ..Record::default()
         };
-        let put = |r: &Record, again| ctx.record_post(&work, &entries, &account, r, again);
+        let put = |r: &Record, again| ctx.record_post(&stored, &account, r, again);
         put(&record, false).unwrap();
         // Two runs of one video: the second to get here stops.
         let second = Record {
@@ -508,28 +499,34 @@ mod tests {
             open_id: Some("_000002".into()),
             ..Account::default()
         };
-        ctx.record_post(&work, &entries, &other, &record, true)
-            .unwrap_err();
+        ctx.record_post(&stored, &other, &record, true).unwrap_err();
 
-        // Renamed after the first record: a later status follows the name.
-        let history = |p: &str| History::beside(&dir.join("config.json"), p, false);
+        // Renamed after the first record: the history stays where it is, and
+        // both a later status and another post still land in it.
+        ctx.update_config(|cfg| cfg.profiles.rename(&work, &home))
+            .unwrap();
+        let history = History::of(&dir.join("config.json"), &stored);
+        record.status = "draft".into();
+        ctx.profile.set(stored.clone()).unwrap();
+        ctx.update_post(&record);
+        let kept = history.by_publish_id(&record.publish_id).unwrap();
+        assert_eq!(kept.unwrap().status, "draft");
+        put(&record, true).unwrap();
+        // Removed, and one of its first name added: nothing lands.
         ctx.update_config(|cfg| {
-            cfg.profiles.rename(&work, &home)?;
-            history("work").move_to(&history("home"))
+            cfg.profiles.remove(&home);
+            cfg.profiles.add(work.clone());
+            history.remove()
         })
         .unwrap();
-        record.status = "draft".into();
-        ctx.update_post(&record);
-        let kept = history("home").by_publish_id(&record.publish_id).unwrap();
-        assert_eq!(kept.unwrap().status, "draft");
-        // And no new record is made under the old one.
         assert_eq!(put(&record, true).unwrap_err().exit_code(), 1);
-        assert!(!history("work").path().exists());
+        ctx.update_post(&record);
+        assert!(!history.path().exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn an_account_change_refuses_a_profile_renamed_meanwhile() {
+    fn an_account_change_follows_a_rename_and_refuses_another_profile() {
         let dir = std::env::temp_dir().join(format!("tiktok-ctx-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -539,27 +536,35 @@ mod tests {
             .with_lock_dir(&dir);
         let name = |s: &str| ProfileName::parse(s).unwrap();
         let (work, home) = (name("work"), name("home"));
-        let entries = ctx
+        let stored = ctx
             .update_config(|cfg| {
                 cfg.profiles.add(work.clone());
-                Ok(Entries::of(&cfg.profiles, &work))
+                cfg.profiles.stored(&work)
             })
             .unwrap();
         let sign_in = |a: &mut Account| {
             a.username = Some("example.creator".into());
             Ok(())
         };
-        ctx.update_account(&work, &entries, sign_in).unwrap();
+        ctx.update_account(&stored, sign_in).unwrap();
 
         ctx.update_config(|cfg| cfg.profiles.rename(&work, &home))
             .unwrap();
+        let sign_out = |a: &mut Account| {
+            a.clear_posting();
+            Ok(())
+        };
+        let (name_now, account) = ctx.update_account(&stored, sign_out).unwrap();
+        assert_eq!((name_now, account.username), (home.clone(), None));
+
+        ctx.update_config(|cfg| {
+            cfg.profiles.remove(&home);
+            cfg.profiles.add(work.clone());
+            Ok(())
+        })
+        .unwrap();
         let before = ctx.config().unwrap();
-        let err = ctx
-            .update_account(&work, &entries, |a| {
-                a.clear_posting();
-                Ok(())
-            })
-            .unwrap_err();
+        let err = ctx.update_account(&stored, sign_out).unwrap_err();
         assert_eq!(err.exit_code(), 1);
         assert_eq!(ctx.config().unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);

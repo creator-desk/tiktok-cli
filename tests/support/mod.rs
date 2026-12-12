@@ -51,6 +51,7 @@ pub struct State {
     pub created: Vec<Value>,
     /// The refresh token is refused.
     pub refresh_revoked: bool,
+    pub refuses_revocation: bool,
     /// creator_info answers the daily cap.
     pub capped: bool,
     /// The MCP session the server knows.
@@ -250,6 +251,9 @@ fn route(req: &Req, state: &Arc<Mutex<State>>, root: &str) -> Answer {
     }
     match (req.method.as_str(), p.as_str()) {
         ("POST", "/v2/oauth/token/") => return token(req, &mut s),
+        ("POST", "/v2/oauth/revoke/") if s.refuses_revocation => {
+            return answer(400, r#"{"error":"invalid_request"}"#)
+        }
         ("POST", "/v2/oauth/revoke/") => return answer(200, "{}"),
         ("PUT", x) if x.starts_with("/upload/") => return upload(req, &mut s),
         _ => {}

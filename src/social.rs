@@ -13,12 +13,12 @@ use std::cell::{Cell, RefCell};
 use std::time::Duration;
 
 use pk_cli_auth::oauth::{ClientAuth, OAuthClient, TokenRequest, TokenSet};
-use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::refresh_lock::{RefreshLock, Renewing};
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::{block_on, CliError, Reason};
 use serde_json::{json, Map, Value};
 
-use crate::client::printable;
+use crate::client::{open_id, printable};
 use crate::store::Store;
 use crate::{now, BIN};
 
@@ -243,12 +243,7 @@ impl<'a, T: Transport> Social<'a, T> {
         client_id: String,
         tokens: TokenSet,
     ) -> Self {
-        let business_id = tokens
-            .extra
-            .get("open_id")
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+        let business_id = open_id(&tokens).map(str::to_string);
         Social {
             transport,
             store,
@@ -301,7 +296,10 @@ impl<'a, T: Transport> Social<'a, T> {
     }
 
     fn renew(&self, refused: Option<&str>) -> Result<(), CliError> {
+        let account = open_id(&self.tokens.borrow()).map(str::to_string);
+        let same = |latest: &TokenSet| Ok(open_id(latest) == account.as_deref());
         let fresh = self.lock.renew(
+            Renewing::For(&same),
             || {
                 self.store.social_session()?.ok_or_else(|| {
                     CliError::Auth("the comments sign-in was removed".into())

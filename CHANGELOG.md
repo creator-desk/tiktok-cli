@@ -17,11 +17,23 @@
   `config path|show|set|unset` and `auth set-client` (the app's settings
   and client secret, which every profile shares), `profiles …`,
   `self-update` and `completions`.
+- `auth logout --revoke` revokes each sign-in while it is still stored, then
+  removes it. One that TikTok does not confirm is removed all the same: exit 1
+  (it was 0), reason `not_revoked`, and `not_revoked` in the answer names it. A
+  request that failed used to keep the sign-in. If the keychain does not give
+  the key, nothing is revoked or removed.
+- `auth login` and `auth set-client --stdin` check that the result can be
+  stored before they open the browser or read the secret.
+- `error.reason` of a keychain dialog that was denied or not answered is
+  `key_not_read`. `credential_unreadable` means a damaged sign-in alone.
+  `auth status --check` then fails with it, and calls no sign-in lapsed.
+- A command that was started for one TikTok account stops (exit 3,
+  `account_mismatch`) once its profile is signed in to another.
 - `auth logout --forget` removes that profile's sign-ins and settings. It
   clears the vault (the client secret and the key) only when no other
   sign-in is left in it: a profile's (`vault_kept_for`), the 0.1 one while
   no profile has adopted it (`unadopted_sign_in_kept`), or one no profile
-  names, such as a half-finished rename's (`unclaimed_entries_kept`).
+  names (`unclaimed_entries_kept`), which `profiles leftovers` lists.
   The check and the clear run under the refresh lock, with the config read
   inside it.
 - `auth status`, `auth login` and `auth logout` answer with `profile`.
@@ -36,16 +48,20 @@
   0.2 marks every config it writes with `config_version`; a config with none
   is 0.1's. `auth logout --forget` and `profiles remove` of the adopted
   profile take the account's details out of the copy.
-- `profiles rename` and `profiles remove` can be run again after a failure
-  partway: every check comes before the first move, and a step already done
-  counts as done.
-
-- `tiktok profiles list|add|rename|remove|adopt` (cli-common's
-  `ProfilesCommand`; `profile-list/v1`, `profile-change/v1`).
-- Each profile keeps its own sign-ins (vault entries `<profile>/session`
-  and `<profile>/social-session`), account settings (`profiles.<profile>`
-  in the config) and post history (`history-<profile>.json`). One TikTok
-  app (client key and secret) serves every profile.
+- `tiktok profiles list|add|rename|remove|adopt|leftovers` (cli-common's
+  `ProfilesCommand`; `profile-list/v1`, `profile-change/v1`,
+  `profile-leftovers/v1`).
+- Each profile keeps its own sign-ins (vault entries `<storage name>/session`
+  and `<storage name>/social-session`), account settings
+  (`profiles.<profile>` in the config) and post history
+  (`history-<storage name>.json`). One TikTok app (client key and secret)
+  serves every profile. The storage name is drawn when the profile is added
+  and never changes: a rename is one config write, and a new profile never
+  finds what an earlier one of its name left. `profiles leftovers` lists that,
+  and `--remove <STORAGE_NAME>` deletes it.
+- `profiles remove` can be run again after a failure partway.
+- A development build of 0.2 from before this one keeps its profiles where
+  they are, and refuses the config once this one added or renamed a profile.
 
 ### Upgrading from 0.1
 
@@ -109,7 +125,7 @@ since the upgrade included. So save the current file first.
    it posts and replies as the new one. `auth status --check` does not catch
    this. It proves that the sign-in works and prints the name in the config.
 4. The sign-ins and post histories of profiles added under 0.2 stay in the
-   vault and in `history-<profile>.json`, unseen by 0.1. Do not run `tiktok
+   vault and in `history-<storage name>.json`, unseen by 0.1. Do not run `tiktok
    auth logout --forget` under 0.1: it removes every sign-in.
 
 `config.json.profiles` names your accounts, and no tiktok command removes
@@ -150,23 +166,20 @@ this order:
 
 - `auth set-client` stores the client secret under the token renewal's lock,
   so a `logout --forget` in another run does not delete it.
-- cli-common v0.51.0, up from v0.46.0.
+- cli-common v0.56.0, up from v0.46.0.
 - Every config write is a locked read-modify-write (cli-common's
   `ConfigStore::update`), so two runs writing at once both land. The lock is
   the empty file `~/.config/tiktok/config.json.lock`. A run that cannot get
   it within 10 seconds exits 5 with the config unchanged. 0.1 takes no lock:
   the protection starts once every copy of tiktok in use is 0.2.
-- `auth login`, `auth logout`, `profiles rename` and `profiles remove` exit
-  1, naming what to run, when another run renamed, removed or changed the
-  profile while they worked.
+- `auth login` and `auth logout` exit 1, naming what to run, when another run
+  removed the profile while they worked. A rename meanwhile is no obstacle.
 - `auth login` keeps a new sign-in and its account's details together: when
   the details cannot be written, the sign-in stored before is put back. It
   is refused when the TikTok app was changed while it ran.
-- `posts create` stops before the upload when its profile was renamed,
-  removed or signed in to another account meanwhile, or when another run has
-  just sent the same video. A post history moves or goes with its profile in
-  the same locked step.
+- `posts create` stops before the upload when its profile was removed or
+  signed in to another account meanwhile, or when another run has just sent the
+  same video. A post history goes with its profile in the same locked step.
 - A post TikTok already took no longer fails when its history record cannot
   be updated: it warns.
-- `profiles rename` and `profiles remove` hold the token renewal's lock
-  while the sign-ins move or go.
+- `profiles remove` holds the token renewal's lock while the sign-ins go.

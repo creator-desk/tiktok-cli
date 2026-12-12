@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use pk_cli_auth::oauth::TokenSet;
-use pk_cli_auth::refresh_lock::RefreshLock;
+use pk_cli_auth::refresh_lock::{RefreshLock, Renewing};
 use pk_cli_core::transport::{HttpRequest, HttpResponse, Transport};
 use pk_cli_core::{block_on, CliError, Reason};
 use serde_json::Value;
@@ -38,6 +38,16 @@ pub const SCOPE_MISSING: Reason = Reason::Provider("scope_missing");
 
 pub fn login_remedy() -> String {
     format!("`{}`", crate::cmd("auth login"))
+}
+
+/// The TikTok account a sign-in is for: TikTok sends its open id with the
+/// tokens, and a renewal keeps it.
+pub fn open_id(tokens: &TokenSet) -> Option<&str> {
+    tokens
+        .extra
+        .get("open_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
 }
 
 /// The signed-in account, for a run of requests.
@@ -115,7 +125,10 @@ impl<'a, T: Transport> Session<'a, T> {
     /// meanwhile); without, when the stored one is due.
     fn renew(&self, refused: Option<&str>) -> Result<(), CliError> {
         let token_url = self.url(crate::tiktok::TOKEN_PATH);
+        let account = open_id(&self.tokens.borrow()).map(str::to_string);
+        let same = |latest: &TokenSet| Ok(open_id(latest) == account.as_deref());
         let fresh = self.lock.renew(
+            Renewing::For(&same),
             || {
                 self.store.session()?.ok_or_else(|| {
                     CliError::Auth("the sign-in was removed".into())

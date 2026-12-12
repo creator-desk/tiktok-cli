@@ -32,16 +32,19 @@ shares.
 ```sh
 tiktok profiles add work            # one profile per TikTok account
 tiktok profiles list
-tiktok profiles rename work studio  # its sign-ins and history move with it
+tiktok profiles rename work studio  # its sign-ins and history stay its own
 tiktok profiles remove studio       # asks first; --force
 tiktok profiles adopt home          # names the sign-in from before profiles
+tiktok profiles leftovers           # what no profile has; --remove <STORAGE_NAME>
 ```
 
 One TikTok app (`config` and `auth set-client`) serves every profile. Each
-profile has its own two sign-ins, kept in the vault as `<profile>/session`
-and `<profile>/social-session`, its own account settings under
-`profiles.<profile>` in the config, and its own post history,
-`history-<profile>.json`.
+profile has its own two sign-ins, kept in the vault as
+`<storage name>/session` and `<storage name>/social-session`, its own account
+settings under `profiles.<profile>` in the config, and its own post history,
+`history-<storage name>.json`. The storage name is drawn when the profile is
+added (`storage_name` in the config) and stays through a rename, so a new
+profile never finds what an earlier one of its name left.
 
 **Upgrading from 0.1.** The sign-in 0.1 stored is not lost: `tiktok profiles
 adopt <NAME>` makes it profile `<NAME>`. That profile keeps reading the
@@ -167,7 +170,7 @@ tiktok --profile work account
 | `comments reply` | Reply to a comment on one of the account's posts (comment-reply/v1) |
 | `social tools`, `social call` | The Social MCP server's tools, and a call to one that reads |
 | `api` | One request to open.tiktokapis.com as the signed-in account |
-| `profiles list\|add\|rename\|remove\|adopt` | The profiles, one per account (profile-list/v1, profile-change/v1); no `--profile` |
+| `profiles list\|add\|rename\|remove\|adopt\|leftovers` | The profiles, one per account (profile-list/v1, profile-change/v1, profile-leftovers/v1); no `--profile` |
 | `config`, `info`, `self-update`, `completions` | The family's standard commands; no `--profile` |
 
 Before posting directly, tiktok reads `creator_info`. It shows the account
