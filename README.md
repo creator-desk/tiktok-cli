@@ -200,10 +200,16 @@ When the Keychain does not give the vault's key, the whole command fails,
 `auth status --check` and `comments unanswered` included, and no sign-in is
 lost, so none is needed:
 
-| `error.reason` | Exit | What to do |
-|---|---|---|
-| `key_not_read` | 1 when the dialog was denied, 3 when nobody answered it | answer it with Always Allow, and run the command again |
-| `keychain_unreachable` | 5 | run the command in a session that reaches the Keychain. A launchd job or an SSH session may not, and trying again there does not help |
+| `error.reason` | Exit | When | What to do |
+|---|---|---|---|
+| `key_not_read` | 1 (3 from `auth key` and `profiles leftovers --no-dialog`) | the dialog was denied, or macOS could not show one: a locked Keychain, or a session without the screen, such as SSH | run the command at the screen with the Keychain unlocked, and choose Always Allow |
+| `keychain_unreachable` | 5 | the process is left over from a login session that ended, or its `HOME` is not the user's | run the command from a terminal opened in the current login session. Trying again from the same process does not help |
+
+While the dialog is open, a command waits for an answer, also in a scheduled
+run that nobody sees: tiktok sets no limit. To find out before such a run, use
+`tiktok --profile <NAME> auth key --no-dialog`, which raises no dialog, or
+`--wait <SECONDS>`, which limits the wait. Both are exit 3 when the key was not
+given.
 
 ## License
 
