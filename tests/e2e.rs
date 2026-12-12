@@ -1115,7 +1115,112 @@ fn a_revocation_tiktok_does_not_confirm_is_exit_1_and_signed_out() {
     let env = Env::signed_in();
     let v = env.json(&["auth", "logout", "--revoke"]);
     assert_eq!(v["revoked"], serde_json::json!(["posting"]));
-    assert!(v["error"].is_null() && v["not_revoked"] == serde_json::json!([]));
+    assert!(v.get("error").is_none() && v["not_revoked"] == serde_json::json!([]));
+}
+
+/// What TikTok did not confirm is said with a later step's failure too: the
+/// logout run again finds nothing to revoke.
+#[test]
+fn a_later_failure_does_not_hide_what_was_not_revoked() {
+    let env = Env::signed_in();
+    let config = env.config.join("tiktok").join("config.json");
+    {
+        let mut tiktok = env.mock.state.lock().unwrap();
+        tiktok.refuses_revocation = true;
+        tiktok.on_refusal = Some(Box::new(move || std::fs::write(config, "{nope").unwrap()));
+    }
+    let out = env
+        .tt()
+        .args(["auth", "logout", "--revoke", "--json"])
+        .assert()
+        .failure();
+    let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+    assert_ne!(v["error"]["reason"], "not_revoked", "{v}");
+    let said = v["error"]["message"].as_str().unwrap();
+    assert!(
+        said.contains("posting sign-in is revoked") && said.contains("remove the app in TikTok"),
+        "{said}"
+    );
+    let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+    assert!(err.contains("warning: TikTok did not confirm"), "{err}");
+}
+
+/// A sign-in another run stores while a logout waits is revoked too, with the
+/// app and the comments client as they are by then: there was neither before.
+#[test]
+fn a_sign_in_stored_during_a_logout_is_revoked_with_its_own_client() {
+    for login in [&[][..], &["--comments"]] {
+        let env = Env::new().with_client();
+        let dir = env.config.join("tiktok");
+        let config = std::fs::read(dir.join("config.json")).unwrap();
+        let files = || -> std::collections::BTreeSet<_> {
+            let all = std::fs::read_dir(dir.join("vault")).unwrap();
+            all.map(|f| f.unwrap().path()).collect()
+        };
+        let before = files();
+        env.sign_in(login);
+        let mut new = files();
+        new.retain(|f| !before.contains(f) && f.extension().is_some_and(|x| x == "pkv"));
+        assert_eq!(new.len(), 1, "{new:?}");
+        let entry = new.pop_first().unwrap();
+        let (sealed, signed_in) = (
+            std::fs::read(&entry).unwrap(),
+            std::fs::read(dir.join("config.json")).unwrap(),
+        );
+        std::fs::remove_file(&entry).unwrap();
+        std::fs::write(dir.join("config.json"), &config).unwrap();
+
+        let mut cmd = StdCommand::new(support_bin::path());
+        for (k, v) in env.vars() {
+            cmd.env(k, v);
+        }
+        cmd.args(["--profile", PROFILE, "auth", "logout", "--revoke", "--json"]);
+        let lock = pk_cli_auth::refresh_lock::RefreshLock::at(dir.join("token-refresh.lock"));
+        let child = lock
+            .hold(|| {
+                let mut child = cmd
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                // It looked, found nothing, and waits for the lock.
+                let mut err = BufReader::new(child.stderr.take().unwrap()).lines();
+                assert!(err.any(|l| l.unwrap().contains("waiting up to")));
+                std::fs::write(&entry, &sealed).unwrap();
+                std::fs::write(dir.join("config.json"), &signed_in).unwrap();
+                Ok((child, err))
+            })
+            .unwrap();
+        let out = child.0.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["revoked"].as_array().unwrap().len(), 1, "{v}");
+        assert_eq!(v["not_revoked"], serde_json::json!([]), "{v}");
+        assert!(out.status.success() && !entry.exists());
+    }
+}
+
+/// The vault's key is asked for before a secret is read, the client is
+/// registered or an address to sign in at is printed.
+#[test]
+fn what_could_not_be_stored_is_not_asked_for() {
+    let env = Env::new().with_client();
+    let key = env.config.join("tiktok/test-keys/vault-key");
+    std::fs::remove_file(&key).unwrap();
+    std::fs::create_dir(&key).unwrap();
+    let before = env.mock.requests().len();
+    // Nothing on standard input: read first, it would be exit 2.
+    for args in [
+        &["auth", "set-client", "--stdin"][..],
+        &["auth", "login", "--no-browser"],
+        &["auth", "login", "--no-browser", "--comments"],
+    ] {
+        let out = env.tt().args(args).arg("--json").assert().code(1);
+        let v: Value = serde_json::from_slice(&out.get_output().stdout).unwrap();
+        assert_eq!(v["error"]["reason"], "key_not_read", "{args:?}: {v}");
+        let err = String::from_utf8_lossy(&out.get_output().stderr).to_string();
+        assert!(!err.contains("state="), "{args:?}: {err}");
+    }
+    assert_eq!(env.mock.requests().len(), before);
 }
 
 /// A keychain that does not give the key says nothing of the sign-ins, so

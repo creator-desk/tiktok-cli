@@ -137,12 +137,18 @@ impl Store {
         &self.vault
     }
 
+    fn remedied(&self, e: CliError) -> CliError {
+        remedied(e, self.vault.dir())
+    }
+
     pub fn client_secret(&self) -> Result<Option<Secret>, CliError> {
-        self.vault.get(CLIENT_SECRET).map_err(remedied)
+        self.vault.get(CLIENT_SECRET).map_err(|e| self.remedied(e))
     }
 
     pub fn set_client_secret(&self, secret: &Secret) -> Result<(), CliError> {
-        self.vault.put(CLIENT_SECRET, secret).map_err(remedied)
+        self.vault
+            .put(CLIENT_SECRET, secret)
+            .map_err(|e| self.remedied(e))
     }
 
     /// The stored sign-in, `None` when there is none. A present entry that
@@ -189,7 +195,7 @@ impl Store {
     }
 
     fn tokens(&self, entry: &str, login_flag: &str) -> Result<Held<TokenSet>, CliError> {
-        let held = self.vault.held_json(entry).map_err(remedied)?;
+        let held = self.vault.held_json(entry).map_err(|e| self.remedied(e))?;
         Ok(held.map_lost(|e| match e.remedy() {
             Some(vault::REMEDY_DELETE_ENTRY) => {
                 CliError::Auth("the stored sign-in does not read".into())
@@ -199,20 +205,22 @@ impl Store {
                         crate::cmd(&format!("auth login{login_flag}"))
                     ))
             }
-            _ => remedied(e),
+            _ => self.remedied(e),
         }))
     }
 
     /// Whether a sign-in could be stored, asked before one starts or a secret
     /// is read: it reads the vault's key where there is one.
     pub fn before_signin(&self) -> Result<(), CliError> {
-        self.vault.before_signin().map_err(remedied)
+        self.vault.before_signin().map_err(|e| self.remedied(e))
     }
 
     fn set_tokens(&self, entry: &str, tokens: &TokenSet) -> Result<(), CliError> {
         let text = serde_json::to_string(tokens)
             .map_err(|_| CliError::Other("the sign-in did not serialize".into()))?;
-        self.vault.put(entry, &Secret::new(text)).map_err(remedied)
+        self.vault
+            .put(entry, &Secret::new(text))
+            .map_err(|e| self.remedied(e))
     }
 
     pub fn has_client_secret(&self) -> Result<bool, CliError> {
@@ -267,7 +275,9 @@ impl Store {
 }
 
 /// The vault's errors with tiktok's own commands as their remedies.
-pub fn remedied(e: CliError) -> CliError {
+/// `vault` is the vault's directory: with its key lost no command lists or
+/// removes an entry that no profile has.
+pub fn remedied(e: CliError, vault: &std::path::Path) -> CliError {
     match e.remedy() {
         Some(vault::REMEDY_DELETE_ENTRY) => e
             .with_remedy(format!(
@@ -277,8 +287,10 @@ pub fn remedied(e: CliError) -> CliError {
             .because(Reason::CredentialUnreadable),
         Some(vault::REMEDY_CLEAR) => e.with_remedy(format!(
             "`{}` for each profile removes its sign-ins; the last one also removes the client \
-             secret and the key; then set the client and sign in again",
-            crate::cmd("auth logout --forget")
+             secret and the key; then set the client and sign in again. If the key is still lost \
+             then, delete the files in {}, which removes every sign-in kept there",
+            crate::cmd("auth logout --forget"),
+            vault.display()
         )),
         _ => e,
     }

@@ -240,7 +240,9 @@ fn unanswered_cmd(ctx: &Ctx, a: &UnansweredArgs) -> Result<(), CliError> {
             }
             // An account-wide refusal ends the run; one post's failure is
             // reported beside the rest.
-            Err(e) if e.is_auth() || e.reason() == Some(social::THROTTLED) => return Err(e),
+            Err(e) if e.is_auth() || e.key_not_given() || e.reason() == Some(social::THROTTLED) => {
+                return Err(e)
+            }
             Err(e) => report.failed_posts.push(FailedPost {
                 post_id: p.id.clone(),
                 error: e.message().to_string(),

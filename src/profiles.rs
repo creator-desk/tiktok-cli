@@ -1,4 +1,4 @@
-//! `tiktok profiles list|add|rename|remove|adopt`: cli-common's command,
+//! `tiktok profiles list|add|rename|remove|adopt|leftovers`: cli-common's command,
 //! with what tiktok keeps per profile.
 //!
 //! Per profile, tiktok keeps two vault entries (`<storage name>/session` and
@@ -136,7 +136,7 @@ impl ProfileHost for Host<'_> {
     }
 
     fn leftovers_failure(&self, e: CliError) -> CliError {
-        remedied(e)
+        remedied(e, self.store.vault().dir())
     }
 
     /// The vault entry `session`: where tiktok kept its sign-in before it

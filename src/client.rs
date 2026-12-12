@@ -382,6 +382,72 @@ fn error_from(status: u16, v: &Value) -> CliError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::Entries;
+    use pk_cli_auth::vault::{MemoryKeys, Vault};
+    use pk_cli_secrets::Secret;
+    use serde_json::json;
+    use std::cell::Cell;
+
+    /// A renewal's answer, and how often one was asked for.
+    struct Renewer(Cell<usize>);
+
+    impl Transport for Renewer {
+        async fn send(&self, _: HttpRequest) -> Result<HttpResponse, CliError> {
+            self.0.set(self.0.get() + 1);
+            // TikTok may leave the open id out of it.
+            let answer =
+                json!({"access_token": "renewed", "expires_in": 7200, "token_type": "Bearer"});
+            Ok(HttpResponse::new(200, answer.to_string()))
+        }
+    }
+
+    /// A renewal is for the account the command started for. Signed in to
+    /// another meanwhile, its tokens are neither renewed nor used.
+    #[test]
+    fn a_renewal_keeps_to_the_account_and_keeps_its_open_id() {
+        let dir = std::env::temp_dir().join(format!("tiktok-client-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vault = Vault::new(MemoryKeys::new(), dir.join("vault"));
+        let store = Store::with_vault(vault).for_profile(Entries::before_profiles());
+        let lock = RefreshLock::for_test();
+        let tokens = |open_id: &str, access: &str| -> TokenSet {
+            serde_json::from_value(json!({
+                "access_token": access, "token_type": "Bearer", "refresh_token": "synthetic-refresh",
+                "obtained_at": 1, "expires_at": 2, "extra": {"open_id": open_id},
+            }))
+            .unwrap()
+        };
+        let net = Renewer(Cell::new(0));
+        let session = |t: TokenSet| {
+            let app = App {
+                client_key: "awexamplekey0001".into(),
+                client_secret: Secret::new("synthetic"),
+            };
+            Session::new(&net, &store, &lock, app, "https://api.example".into(), t)
+        };
+        for refused in [None, Some("theirs")] {
+            store.set_session(&tokens("_000002", "theirs")).unwrap();
+            let e = session(tokens("_000001", "ours"))
+                .renew(refused)
+                .unwrap_err();
+            assert_eq!(e.reason(), Some(Reason::AccountMismatch), "{e}");
+            assert_eq!(e.exit_code(), 3);
+            assert_eq!(net.0.get(), 0, "no refresh token was sent");
+        }
+
+        store.set_session(&tokens("_000001", "ours")).unwrap();
+        let ours = session(tokens("_000001", "ours"));
+        ours.renew(None).unwrap();
+        assert_eq!(net.0.get(), 1);
+        for kept in [
+            store.session().unwrap().unwrap(),
+            ours.tokens.borrow().clone(),
+        ] {
+            assert_eq!(kept.access_token, "renewed");
+            assert_eq!(open_id(&kept), Some("_000001"));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn fixture(name: &str) -> String {
         std::fs::read_to_string(format!(

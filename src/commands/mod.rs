@@ -237,9 +237,11 @@ impl Ctx {
         self.update_config(|cfg| {
             let name = name_now(cfg, profile)?;
             if cfg.account(&name)?.open_id != account.open_id {
-                return Err(CliError::Other(format!(
+                return Err(CliError::Auth(format!(
                     "profile `{name}` was signed in to another account while this command ran"
-                )));
+                ))
+                .because(Reason::AccountMismatch)
+                .with_remedy("run it again for the account the profile is signed in to now"));
             }
             let history = History::of(&path, profile);
             if !again && history.by_hash(&record.sha256)?.is_some() {
@@ -499,7 +501,9 @@ mod tests {
             open_id: Some("_000002".into()),
             ..Account::default()
         };
-        ctx.record_post(&stored, &other, &record, true).unwrap_err();
+        let e = ctx.record_post(&stored, &other, &record, true).unwrap_err();
+        assert_eq!(e.exit_code(), 3);
+        assert_eq!(e.reason(), Some(Reason::AccountMismatch));
 
         // Renamed after the first record: the history stays where it is, and
         // both a later status and another post still land in it.

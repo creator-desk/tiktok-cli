@@ -6,7 +6,7 @@
 |---|---|
 | The app's client key, the loopback port, the scopes (shared by every profile) | `~/.config/tiktok/config.json` (owner-only) |
 | Per profile: the account's open id, username and display name, the scopes TikTok granted, the Social MCP client id and its redirect | `profiles.<profile>` in the same file |
-| Per profile: the posting history (publish id, file name, SHA-256, caption, status) | `~/.config/tiktok/history-<profile>.json` (owner-only) |
+| Per profile: the posting history (publish id, file name, SHA-256, caption, status) | `~/.config/tiktok/history-<storage name>.json` (owner-only) |
 | The app's client secret (shared) | the vault entry `client-secret` |
 | A profile's posting sign-in (access and refresh token) | the vault entry `<storage name>/session` |
 | A profile's comments sign-in | the vault entry `<storage name>/social-session` |
@@ -43,6 +43,10 @@ sign-ins at TikTok and removes them; `--comments` limits that to the
 comments sign-in. `--forget` also removes the profile's settings, and once
 no other sign-in is left in the vault (another profile's, the 0.1 sign-in no
 profile has adopted yet, or one no profile names), the client secret and the vault's key.
+A sign-in TikTok does not confirm as revoked is still removed here: the
+command exits 1 (`not_revoked`) and names it, and you remove the app's access
+in TikTok's settings. If the keychain does not give the vault's key, nothing
+is revoked or removed.
 `tiktok profiles remove <NAME>` removes a profile's sign-ins, settings and
 history. For the profile that adopted the 0.1 sign-in, both also take the
 account's details out of `config.json.pre-profiles`, which keeps the app's

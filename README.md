@@ -170,7 +170,7 @@ tiktok --profile work account
 | `comments reply` | Reply to a comment on one of the account's posts (comment-reply/v1) |
 | `social tools`, `social call` | The Social MCP server's tools, and a call to one that reads |
 | `api` | One request to open.tiktokapis.com as the signed-in account |
-| `profiles list\|add\|rename\|remove\|adopt\|leftovers` | The profiles, one per account (profile-list/v1, profile-change/v1, profile-leftovers/v1); no `--profile` |
+| `profiles list\|add\|rename\|remove\|adopt\|leftovers` | The profiles, one per account (profile-list/v1, profile-change/v1, profile-leftovers/v1, profile-leftover-removed/v1); no `--profile` |
 | `config`, `info`, `self-update`, `completions` | The family's standard commands; no `--profile` |
 
 Before posting directly, tiktok reads `creator_info`. It shows the account

@@ -19,7 +19,8 @@
   `self-update` and `completions`.
 - `auth logout --revoke` revokes each sign-in while it is still stored, then
   removes it. One that TikTok does not confirm is removed all the same: exit 1
-  (it was 0), reason `not_revoked`, and `not_revoked` in the answer names it. A
+  (it was 0), reason `not_revoked`, and `not_revoked` in the answer names it
+  (a later step's error names it too, when one fails). A
   request that failed used to keep the sign-in. If the keychain does not give
   the key, nothing is revoked or removed.
 - `auth login` and `auth set-client --stdin` check that the result can be
@@ -28,7 +29,8 @@
   `key_not_read`. `credential_unreadable` means a damaged sign-in alone.
   `auth status --check` then fails with it, and calls no sign-in lapsed.
 - A command that was started for one TikTok account stops (exit 3,
-  `account_mismatch`) once its profile is signed in to another.
+  `account_mismatch`) once its profile is signed in to another: when it renews
+  a token, and `posts create` also before it uploads (nothing was sent).
 - `auth logout --forget` removes that profile's sign-ins and settings. It
   clears the vault (the client secret and the key) only when no other
   sign-in is left in it: a profile's (`vault_kept_for`), the 0.1 one while
@@ -50,7 +52,7 @@
   profile take the account's details out of the copy.
 - `tiktok profiles list|add|rename|remove|adopt|leftovers` (cli-common's
   `ProfilesCommand`; `profile-list/v1`, `profile-change/v1`,
-  `profile-leftovers/v1`).
+  `profile-leftovers/v1`, `profile-leftover-removed/v1`).
 - Each profile keeps its own sign-ins (vault entries `<storage name>/session`
   and `<storage name>/social-session`), account settings
   (`profiles.<profile>` in the config) and post history

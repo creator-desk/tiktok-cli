@@ -574,6 +574,9 @@ fn status(ctx: &Ctx, a: &StatusArgs) -> Result<(), CliError> {
         v["verified"] = (code == 0).into();
         v["authenticated"] = any_valid.into();
         if let Some(e) = first_error {
+            if ctx.json() {
+                eprintln!("error: {}", e["message"].as_str().unwrap_or("-"));
+            }
             v["error"] = e;
         }
     }
@@ -631,7 +634,7 @@ fn check_comments(ctx: &Ctx) -> Result<Option<String>, CliError> {
 }
 
 /// What [`sign_out`] did.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 struct Gone {
     removed: Vec<&'static str>,
     /// The sign-ins TikTok confirmed the end of, and those it did not: they are
@@ -685,8 +688,14 @@ fn sign_out(
     };
     let end = |(kind, tokens): &(Kind, TokenSet)| {
         let done = revoke.map_or(Ok(false), |revoke| revoke(*kind, tokens));
-        if let Err(e) = &done {
-            eprintln!("warning: revoking the {} sign-in: {e}", kind.name());
+        // Said at once, whatever fails later: no later run finds this sign-in.
+        match &done {
+            Ok(true) => {}
+            Ok(false) => eprintln!(
+                "warning: TikTok did not confirm that the {} sign-in is revoked",
+                kind.name()
+            ),
+            Err(e) => eprintln!("warning: revoking the {} sign-in: {e}", kind.name()),
         }
         let ok = done.unwrap_or(false);
         let mut gone = gone.borrow_mut();
@@ -704,7 +713,13 @@ fn sign_out(
         same: &|a: &(Kind, TokenSet), b| a.0 == b.0 && a.1.access_token == b.1.access_token,
         end: &end,
     }
-    .logout(None)?;
+    .logout(None)
+    .map_err(|e| {
+        // One that is still stored is not lost: the next run revokes it.
+        let mut gone = gone.borrow().clone();
+        gone.not_revoked.retain(|kind| gone.removed.contains(kind));
+        with_not_revoked(e, &gone.not_revoked)
+    })?;
     let mut gone = gone.into_inner();
     let failed = gone.not_revoked.clone();
     gone.revoked.retain(|kind| !failed.contains(kind));
@@ -713,6 +728,29 @@ fn sign_out(
 
 /// A sign-in removed here that TikTok did not confirm the end of.
 const NOT_REVOKED: Reason = Reason::Provider("not_revoked");
+const NOT_REVOKED_REMEDY: &str = "remove the app in TikTok: Settings and privacy, Security & \
+                                  permissions, the apps with access";
+
+/// What to say of the sign-ins `kinds`, removed here and not confirmed revoked.
+fn not_revoked_text(kinds: &[&str]) -> String {
+    format!(
+        "TikTok did not confirm that the {} sign-in is revoked; it is removed here and may still \
+         work there",
+        kinds.join(" and ")
+    )
+}
+
+/// `e`, a later step's failure, saying too what TikTok did not revoke: running
+/// the logout again finds nothing to revoke, and would not say it.
+fn with_not_revoked(e: CliError, kinds: &[&str]) -> CliError {
+    match kinds {
+        [] => e,
+        _ => e.with_note(format!(
+            "also, {}: {NOT_REVOKED_REMEDY}",
+            not_revoked_text(kinds)
+        )),
+    }
+}
 
 fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
     let cfg = ctx.config()?;
@@ -742,10 +780,18 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
                 return Err(e.clone());
             }
         }
+        // The comments sign-in that `acct` names the client of.
+        let first = match Kind::Comments.held(&store)? {
+            Held::Is(tokens) => Some(tokens.access_token.clone()),
+            Held::Nothing | Held::Lost(_) => None,
+        };
         let revoke = |kind: Kind, tokens: &TokenSet| match kind {
             Kind::Posting => {
-                let Some(app) = &app else { return Ok(false) };
-                let app = app.as_ref().map_err(Clone::clone)?;
+                // One stored since the first look: the app as it is now.
+                let app = match &app {
+                    Some(Ok(app)) => app,
+                    _ => &ctx.app(&ctx.config()?, &store)?,
+                };
                 let url = format!("{}{}", ctx.hosts().api, tiktok::REVOKE_PATH);
                 oauth::revoke(
                     &transport,
@@ -754,106 +800,107 @@ fn logout(ctx: &Ctx, a: &LogoutArgs) -> Result<(), CliError> {
                     &Secret::new(tokens.access_token.clone()),
                 )
             }
-            Kind::Comments => match (&acct.social_client_id, tokens.refresh_token()) {
-                (Some(client_id), Some(token)) => {
-                    let url = Endpoints::at(&ctx.hosts().social).revoke;
-                    oauth::revoke_public(&transport, &url, client_id, &token)
+            Kind::Comments => {
+                // One stored since the first look: the client as it is now.
+                let client = match first.as_deref() == Some(tokens.access_token.as_str()) {
+                    true => acct.social_client_id.clone(),
+                    false => ctx.account()?.1.social_client_id,
+                };
+                match (client, tokens.refresh_token()) {
+                    (Some(client_id), Some(token)) => {
+                        let url = Endpoints::at(&ctx.hosts().social).revoke;
+                        oauth::revoke_public(&transport, &url, &client_id, &token)
+                    }
+                    _ => Ok(false),
                 }
-                _ => Ok(false),
-            },
+            }
         };
         sign_out(&lock, &store, kinds, Some(&revoke))?
     } else {
         sign_out(&lock, &store, kinds, None)?
     };
+    let also = |e| with_not_revoked(e, &not_revoked);
     let vault = if a.forget {
-        clear_vault(ctx, &lock, &store)?
+        clear_vault(ctx, &lock, &store).map_err(also)?
     } else {
         VaultCleared::default()
     };
-    let (name, _) = forget_account(ctx, &store, a)?;
+    let (name, _) = forget_account(ctx, &store, a).map_err(also)?;
     if a.forget && profile.legacy_credential().is_some() {
-        crate::config::scrub_pre_profiles(&ctx.store_cfg.path()?)?;
+        let scrub = |path: std::path::PathBuf| crate::config::scrub_pre_profiles(&path);
+        ctx.store_cfg.path().and_then(scrub).map_err(also)?;
     }
     let error = (!not_revoked.is_empty()).then(|| {
-        CliError::Other(format!(
-            "TikTok did not confirm that the {} sign-in is revoked; it is removed here and may \
-             still work there",
-            not_revoked.join(" and ")
-        ))
-        .because(NOT_REVOKED)
-        .with_remedy(
-            "remove the app in TikTok: Settings and privacy, Security & permissions, the apps \
-             with access",
-        )
+        CliError::Other(not_revoked_text(&not_revoked))
+            .because(NOT_REVOKED)
+            .with_remedy(NOT_REVOKED_REMEDY)
     });
-    output::emit(
-        ctx.json(),
-        "auth-logout",
-        json!({
-            "deleted": !removed.is_empty(),
-            "removed": removed,
-            "revoked": revoked,
-            "not_revoked": not_revoked,
-            "error": error.as_ref().map(|e| e.to_json()["error"].clone()),
-            "profile": name.as_str(),
-            "forgot": a.forget,
-            "entries_cleared": vault.entries,
-            "vault_kept_for": vault.kept_for,
-            "unadopted_sign_in_kept": vault.unadopted_kept,
-            "unclaimed_entries_kept": vault.unclaimed,
-        }),
-        |v| {
-            let list = |k: &str| -> Vec<String> {
-                v[k].as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|x| x.as_str().map(str::to_string))
-                    .collect()
-            };
-            let removed = list("removed");
-            if removed.is_empty() {
-                println!("No sign-in was stored.");
-            } else {
-                println!("Signed out: {}.", removed.join(" and "));
-            }
-            let revoked = list("revoked");
-            if !revoked.is_empty() {
-                println!("Revoked at TikTok: {}.", revoked.join(" and "));
-            }
-            let kept = list("vault_kept_for");
-            let unadopted = v["unadopted_sign_in_kept"] == true;
-            let unclaimed = v["unclaimed_entries_kept"].as_u64().unwrap_or(0);
-            if a.forget && kept.is_empty() && !unadopted && unclaimed == 0 {
-                println!("The client secret and the vault's key are removed too.");
-            } else if a.forget {
-                let mut holders = Vec::new();
-                if !kept.is_empty() {
-                    holders.push(format!("profile(s) {}", kept.join(", ")));
-                }
-                if unadopted {
-                    holders.push(format!(
-                        "the sign-in from before profiles (`{BIN} profiles adopt <NAME>` names \
-                         it)"
-                    ));
-                }
-                if unclaimed > 0 {
-                    holders.push(format!(
-                        "{unclaimed} sign-in file(s) that no profile names (`{BIN} profiles \
-                         leftovers` lists them)"
-                    ));
-                }
-                println!(
-                    "The client secret and the vault's key are kept for {}.",
-                    holders.join(" and ")
-                );
-            }
-        },
-    );
-    if let Some(e) = error {
-        if !ctx.json() {
-            eprintln!("error: {e}");
+    let mut dto = json!({
+        "deleted": !removed.is_empty(),
+        "removed": removed,
+        "revoked": revoked,
+        "not_revoked": not_revoked,
+        "profile": name.as_str(),
+        "forgot": a.forget,
+        "entries_cleared": vault.entries,
+        "vault_kept_for": vault.kept_for,
+        "unadopted_sign_in_kept": vault.unadopted_kept,
+        "unclaimed_entries_kept": vault.unclaimed,
+    });
+    if let Some(e) = &error {
+        dto["error"] = e.to_json()["error"].clone();
+    }
+    output::emit(ctx.json(), "auth-logout", dto, |v| {
+        let list = |k: &str| -> Vec<String> {
+            v[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        };
+        let removed = list("removed");
+        if removed.is_empty() {
+            println!("No sign-in was stored.");
+        } else {
+            println!("Signed out: {}.", removed.join(" and "));
         }
+        let revoked = list("revoked");
+        if !revoked.is_empty() {
+            println!("Revoked at TikTok: {}.", revoked.join(" and "));
+        }
+        let kept = list("vault_kept_for");
+        let unadopted = v["unadopted_sign_in_kept"] == true;
+        let unclaimed = v["unclaimed_entries_kept"].as_u64().unwrap_or(0);
+        if a.forget && kept.is_empty() && !unadopted && unclaimed == 0 {
+            println!("The client secret and the vault's key are removed too.");
+        } else if a.forget {
+            let mut holders = Vec::new();
+            if !kept.is_empty() {
+                holders.push(format!("profile(s) {}", kept.join(", ")));
+            }
+            if unadopted {
+                holders.push(format!(
+                    "the sign-in from before profiles (`{BIN} profiles adopt <NAME>` names \
+                         it)"
+                ));
+            }
+            if unclaimed > 0 {
+                holders.push(format!(
+                    "{unclaimed} sign-in file(s) that no profile names (`{BIN} profiles \
+                         leftovers` lists them, and --remove deletes one; with the key lost, or \
+                         for a file that does not decrypt, delete the files in {}, which removes \
+                         every sign-in kept there)",
+                    store.vault().dir().display()
+                ));
+            }
+            println!(
+                "The client secret and the vault's key are kept for {}.",
+                holders.join(" and ")
+            );
+        }
+    });
+    if let Some(e) = error {
+        eprintln!("error: {e}");
         std::process::exit(e.exit_code());
     }
     Ok(())
