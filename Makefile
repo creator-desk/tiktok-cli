@@ -56,12 +56,14 @@ dev:
 HERMETIC := TIKTOK_KEYCHAIN_SERVICE=piekstra.tiktok.hermetic-tests \
 	HOME=$(CURDIR)/target/smoke-config/home \
 	XDG_CONFIG_HOME=$(CURDIR)/target/smoke-config TIKTOK_TEST_ROOT=http://127.0.0.1:9
+smoke: SIGN_TARGET = target/debug/$(BIN)
 smoke: build
 	@! grep -aq TIKTOK_KEYCHAIN_SERVICE target/debug/$(BIN) || \
 		{ echo "smoke: a plain build holds the tests' key store"; exit 1; }
 	@! grep -aq TIKTOK_TEST_ROOT target/debug/$(BIN) || \
 		{ echo "smoke: a plain build holds the tests' hosts"; exit 1; }
 	$(CARGO) build --features test-keys
+	@$(SIGN)
 	@./target/debug/$(BIN) --version >/dev/null
 	@./target/debug/$(BIN) info >/dev/null
 	@./target/debug/$(BIN) completions bash >/dev/null
