@@ -73,8 +73,10 @@ creator-portal does, and fails on a `null` anywhere but a count.
 
 ## Tests are offline, always
 
-`cargo test` and `make verify` reach no TikTok host and no Keychain.
-`TIKTOK_KEYCHAIN_SERVICE` makes the vault a test one under
+`make test` and `make verify` reach no TikTok host and no Keychain. The
+tests run with the cargo feature `test-keys` (`make test`, or `cargo test
+--features test-keys`); a build without it has none of what follows, and
+`make smoke` checks that. `TIKTOK_KEYCHAIN_SERVICE` makes the vault a test one under
 `$XDG_CONFIG_HOME/tiktok/vault` with its key in a file; `TIKTOK_TEST_ROOT`
 (honored only with it) points every host at the mock in `tests/support`,
 which serves Login Kit, the Content Posting and Display APIs, and the MCP

@@ -95,16 +95,14 @@ jobs:
           esac
           "$b" --version
           "$b" info > /dev/null
-          # A scratch config and keychain service, as `make smoke`: a release
-          # check never reads a real sign-in.
+          # The shipped binary has no tests' key store (the cargo feature
+          # `test-keys` is off), so this runs only what exits before any key
+          # is read: an account command without --profile is exit 2.
           XDG_CONFIG_HOME="$(mktemp -d)"
           HOME="$XDG_CONFIG_HOME/home"
-          export HOME XDG_CONFIG_HOME TIKTOK_KEYCHAIN_SERVICE=piekstra.tiktok.release-check
-          # Without --profile an account command is exit 2; with one it runs.
+          export HOME XDG_CONFIG_HOME
           set +e; "$b" auth status --json > /dev/null 2>&1; code=$?; set -e
           test "$code" -eq 2
-          "$b" profiles add release-check > /dev/null
-          "$b" --profile release-check auth status --json > /dev/null
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: dist-${{ runner.os }}

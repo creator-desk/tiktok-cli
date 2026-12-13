@@ -297,9 +297,12 @@ impl Ctx {
 
     /// TikTok's hosts, or the test root for both.
     pub fn hosts(&self) -> Hosts {
+        #[cfg(feature = "test-keys")]
         let root = std::env::var(TEST_ROOT_ENV)
             .ok()
             .filter(|r| !r.trim().is_empty() && store::hermetic());
+        #[cfg(not(feature = "test-keys"))]
+        let root: Option<String> = None;
         match root {
             Some(r) => {
                 let r = r.trim_end_matches('/').to_string();
