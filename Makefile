@@ -18,10 +18,11 @@ release:
 	@$(SIGN)
 
 test:
-	$(CARGO) test --locked
+	$(CARGO) test --locked --features test-keys
 
 lint:
-	$(CARGO) clippy --all-targets --locked -- -D warnings
+	$(CARGO) clippy --all-targets --locked --features test-keys -- -D warnings
+	$(CARGO) clippy --locked -- -D warnings
 
 fmt:
 	$(CARGO) fmt
@@ -46,7 +47,9 @@ dev:
 	$(CARGO) build
 	@$(SIGN)
 
-# Offline smoke test: no network and never the real keychain or vault.
+# Offline smoke test: no network and never the real keychain or vault. A plain
+# build first, which must not hold the tests' key store or hosts; then one with
+# `test-keys` for the runs below.
 # TIKTOK_KEYCHAIN_SERVICE makes the vault a test one under target/smoke-config
 # with its key in a file there, and TIKTOK_TEST_ROOT points every TikTok host
 # at a closed local port.
@@ -54,6 +57,11 @@ HERMETIC := TIKTOK_KEYCHAIN_SERVICE=piekstra.tiktok.hermetic-tests \
 	HOME=$(CURDIR)/target/smoke-config/home \
 	XDG_CONFIG_HOME=$(CURDIR)/target/smoke-config TIKTOK_TEST_ROOT=http://127.0.0.1:9
 smoke: build
+	@! grep -aq TIKTOK_KEYCHAIN_SERVICE target/debug/$(BIN) || \
+		{ echo "smoke: a plain build holds the tests' key store"; exit 1; }
+	@! grep -aq TIKTOK_TEST_ROOT target/debug/$(BIN) || \
+		{ echo "smoke: a plain build holds the tests' hosts"; exit 1; }
+	$(CARGO) build --features test-keys
 	@./target/debug/$(BIN) --version >/dev/null
 	@./target/debug/$(BIN) info >/dev/null
 	@./target/debug/$(BIN) completions bash >/dev/null

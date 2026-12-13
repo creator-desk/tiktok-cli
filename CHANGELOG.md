@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The tests' key store, a file, and their test hosts (`TIKTOK_KEYCHAIN_SERVICE`,
+  `TIKTOK_TEST_ROOT`) are in a build with the cargo feature `test-keys` alone.
+  A release build has neither, so no variable can move its vault or its hosts.
+  `make smoke` checks a plain build for them.
+
 ## 0.2.0
 
 ### Changed (breaking for callers)

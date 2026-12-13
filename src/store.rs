@@ -16,17 +16,20 @@
 //!
 //! A run with nothing stored reads no keychain item at all.
 //!
-//! [`KEYCHAIN_SERVICE_ENV`] is for the tests and the smoke run: while it is
-//! set, the vault is under `$XDG_CONFIG_HOME/tiktok/vault`, which must then be
+//! [`KEYCHAIN_SERVICE_ENV`] is for the tests and the smoke run, in a build with the
+//! feature `test-keys` alone; a plain build has none of it. While it is set, the vault is under `$XDG_CONFIG_HOME/tiktok/vault`, which must then be
 //! set, and its key is a file beside it ([`TestFileKeys`]), not a keychain
 //! item. No test reads or writes the keychain.
 
+#[cfg(any(test, feature = "test-keys"))]
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use pk_cli_auth::oauth::TokenSet;
 use pk_cli_auth::profile::Slot;
-use pk_cli_auth::vault::{self, Held, KeyStore, Vault};
+#[cfg(any(test, feature = "test-keys"))]
+use pk_cli_auth::vault::KeyStore;
+use pk_cli_auth::vault::{self, Held, Vault};
 use pk_cli_config::profile::StoredProfile;
 use pk_cli_core::{CliError, Reason};
 use pk_cli_secrets::Secret;
@@ -100,11 +103,14 @@ impl Store {
     /// The store every command uses: the vault of `piekstra.tiktok`, or with
     /// [`KEYCHAIN_SERVICE_ENV`] a test's.
     pub fn open() -> Result<Store, CliError> {
-        let vault = if hermetic() {
-            test_vault(&test_vault_dir()?)
-        } else {
-            Vault::for_binary(BIN)?
-        };
+        #[cfg(feature = "test-keys")]
+        if hermetic() {
+            return Ok(Store {
+                vault: Arc::new(test_vault(&test_vault_dir()?)),
+                entries: None,
+            });
+        }
+        let vault = Vault::for_binary(BIN)?;
         Ok(Store {
             vault: Arc::new(vault),
             entries: None,
@@ -299,6 +305,7 @@ pub fn remedied(e: CliError, vault: &std::path::Path) -> CliError {
 /// The test vault at `dir` (`$XDG_CONFIG_HOME/tiktok/vault`), its key a
 /// file beside it: what a hermetic run opens. Public so the black-box tests
 /// can lay out what an earlier version left; never the owner's vault.
+#[cfg(any(test, feature = "test-keys"))]
 pub fn test_vault(dir: &std::path::Path) -> Vault {
     Vault::new(
         TestFileKeys {
@@ -312,16 +319,19 @@ pub fn test_vault(dir: &std::path::Path) -> Vault {
 /// alone ([`KEYCHAIN_SERVICE_ENV`]): each `tiktok` a test runs is a new
 /// process on a freshly built binary, which a keychain item would make ask
 /// for approval.
+#[cfg(any(test, feature = "test-keys"))]
 struct TestFileKeys {
     dir: PathBuf,
 }
 
+#[cfg(any(test, feature = "test-keys"))]
 impl TestFileKeys {
     fn path(&self, account: &str) -> PathBuf {
         self.dir.join(account.replace(['/', '\\'], "_"))
     }
 }
 
+#[cfg(any(test, feature = "test-keys"))]
 impl KeyStore for TestFileKeys {
     fn get(&self, account: &str) -> Result<Option<Secret>, CliError> {
         match std::fs::read_to_string(self.path(account)) {
@@ -353,15 +363,24 @@ impl KeyStore for TestFileKeys {
 
 /// Whether [`KEYCHAIN_SERVICE_ENV`] points the store elsewhere: a test or the
 /// smoke run. A value that is not UTF-8 still counts as set, so it never
-/// falls back to the real service; a blank one names no service.
+/// falls back to the real service; a blank one names no service. Never in a build
+/// without the feature `test-keys`.
+#[cfg(feature = "test-keys")]
 pub fn hermetic() -> bool {
     std::env::var_os(KEYCHAIN_SERVICE_ENV)
         .map(|v| v.to_string_lossy().trim().to_string())
         .is_some_and(|v| !v.is_empty())
 }
 
+/// A build without the feature `test-keys` is never a test's.
+#[cfg(not(feature = "test-keys"))]
+pub fn hermetic() -> bool {
+    false
+}
+
 /// A test's vault: under `$XDG_CONFIG_HOME/tiktok`, which must be set, so a
 /// test never opens the owner's `~/.config/tiktok/vault`.
+#[cfg(feature = "test-keys")]
 fn test_vault_dir() -> Result<PathBuf, CliError> {
     match std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()) {
         Some(base) => Ok(PathBuf::from(base).join(BIN).join("vault")),
