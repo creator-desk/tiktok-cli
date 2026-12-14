@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Release: every shipped binary (each target's, the x86_64 macOS slice included) and what each
+  tarball holds are searched for the tests' variable names before anything is published; a match
+  stops the release.
 - The tests' key store, a file, and their test hosts (`TIKTOK_KEYCHAIN_SERVICE`,
   `TIKTOK_TEST_ROOT`) are in a build with the cargo feature `test-keys` alone.
   A release build has neither, so no variable can move its vault or its hosts.
