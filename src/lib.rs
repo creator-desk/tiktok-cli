@@ -15,7 +15,7 @@ pub mod store;
 pub mod tiktok;
 
 pub const BIN: &str = "tiktok";
-pub const REPO: &str = "piekstra/tiktok-cli";
+pub const REPO: &str = "creator-desk/tiktok-cli";
 
 /// The profile this run acts on, once `--profile` has been checked: only
 /// for naming commands in messages. Nothing selects a profile from it.

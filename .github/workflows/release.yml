@@ -84,6 +84,26 @@ jobs:
             tar -C "target/$t/release" -czf "tiktok-$t.tar.gz" tiktok
             sha256 "tiktok-$t.tar.gz" > "tiktok-$t.tar.gz.sha256"
           done
+      # No published binary holds the tests' key store, root or clock (the
+      # cargo feature `test-keys`): every target's binary, the x86_64 macOS
+      # slice too, and what each tarball holds are searched for their names.
+      # Searching needs no execution.
+      - name: Search every binary for the tests' names
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          set -euo pipefail
+          held() {
+            for v in TIKTOK_KEYCHAIN_SERVICE TIKTOK_TEST_ROOT; do
+              if grep -aq "$v" "$1"; then echo "::error::$2 holds $v"; exit 1; fi
+            done
+          }
+          for t in $TARGETS; do
+            held "target/$t/release/tiktok" "the $t binary"
+            unpacked="$(mktemp -d)"
+            tar -C "$unpacked" -xzf "tiktok-$t.tar.gz"
+            held "$unpacked/tiktok" "tiktok-$t.tar.gz"
+          done
       # A binary that builds and then fails at startup is not published. The
       # x86_64 slice cannot run on the arm64 macOS runner.
       - name: Run what this runner can run

@@ -6,7 +6,7 @@ edition = "2021"
 # pk-cli-auth's refresh lock and vault lock use File::try_lock (1.89).
 rust-version = "1.89"
 license = "AGPL-3.0-only"
-repository = "https://github.com/piekstra/tiktok-cli"
+repository = "https://github.com/creator-desk/tiktok-cli"
 authors = ["piekstra"]
 keywords = ["tiktok", "social", "video", "cli"]
 categories = ["command-line-utilities"]
