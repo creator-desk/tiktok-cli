@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `auth key --help` and the README's `key_not_read` row say what to run and what to answer, without "at the screen".
 - Release: every shipped binary (each target's, the x86_64 macOS slice included) and what each
   tarball holds are searched for the tests' variable names before anything is published; a match
   stops the release.
