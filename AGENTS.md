@@ -99,5 +99,4 @@ numbers inside `reply_list`.
 `make verify` is the gate and mirrors CI. No release without the owner.
 Release by pushing a tag `v*` matching `Cargo.toml`'s version
 (`.github/workflows/release.yml`). Install with `make install`, which signs
-the binary; run `tiktok --profile <NAME> auth key` once with someone at the
-screen after each new binary.
+the binary; run `tiktok --profile <NAME> auth key` once after each new binary and answer its one dialog with Always Allow.
