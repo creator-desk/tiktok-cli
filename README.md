@@ -14,7 +14,7 @@ Unofficial; not affiliated with or endorsed by TikTok or ByteDance.
 
 ```sh
 make install                      # cargo install --locked, then signs the binary
-tiktok --profile <NAME> auth key  # the first call after an install, with someone at the screen
+tiktok --profile <NAME> auth key  # the first call after an install; answer its dialog with Always Allow
 ```
 
 ## Profiles
