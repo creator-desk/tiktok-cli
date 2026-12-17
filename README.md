@@ -215,3 +215,10 @@ given.
 
 Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General
 Public License, version 3 only (AGPL-3.0-only); see LICENSE.
+
+## Check setup
+
+Run `tiktok --profile <NAME> setup-check --json` for a read-only
+`setup-check/v1` report. Each step has an id, a done flag (null means unknown)
+and an action. The first unfinished action is next. Saved sign-in evidence
+does not prove current access. No provider request is made.

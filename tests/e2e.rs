@@ -1276,3 +1276,20 @@ fn set_client_waits_for_the_lock_a_forget_clears_the_vault_under() {
     let stored = vault.get("client-secret").unwrap().unwrap();
     assert_eq!(stored.expose(), "synthetic-secret-two");
 }
+
+#[test]
+fn setup_reports_saved_account_and_grants() {
+    let env = Env::signed_in();
+    let report = env.json(&["setup-check"]);
+    assert_eq!(report["schema"], "setup-check/v1");
+    for id in ["client", "account", "user.info.basic"] {
+        assert!(
+            report["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s["id"] == id && s["done"] == true),
+            "{report}"
+        );
+    }
+}
