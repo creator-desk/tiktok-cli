@@ -1293,3 +1293,28 @@ fn setup_reports_saved_account_and_grants() {
         );
     }
 }
+
+#[test]
+fn setup_explains_missing_and_unknown_steps() {
+    let env = Env::new();
+    let doc = env.json(&["setup-check"]);
+    assert_eq!(doc["next_id"], "client");
+    let out = env.tt().arg("setup-check").assert().success();
+    let text = String::from_utf8_lossy(&out.get_output().stdout);
+    assert!(text.contains("missing  client") && text.contains("unknown  tester"));
+    let env = Env::signed_in();
+    edit_config(&env, |cfg| {
+        cfg["profiles"]["work"]["granted_scopes"] = "user.info.basic".into()
+    });
+    let doc = env.json(&["setup-check"]);
+    assert_eq!(doc["next_id"], "user.info.profile");
+    edit_config(&env, |cfg| {
+        cfg["profiles"]["work"]["granted_scopes"] = Value::Null
+    });
+    let doc = env.json(&["setup-check"]);
+    assert!(doc["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == "user.info.basic" && s["done"].is_null()));
+}
