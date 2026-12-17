@@ -160,6 +160,7 @@ tiktok --profile work account
 |---|---|
 | `auth login [--comments]\|status\|logout\|key` | A profile's two sign-ins, the Keychain |
 | `auth set-client` | The TikTok app's client key and secret, shared by every profile; no `--profile` |
+| `setup-check` | Saved setup steps and the next action (setup-check/v1) |
 | `registration` | The developer-portal steps, redirect URI and scopes (registration/v1) |
 | `account`, `accounts list` | The signed-in account, its counts, what it may post now (account/v1, account-list/v1) |
 | `posts create <VIDEO>` | Post directly (`--privacy`) or as a draft (`--draft`), with the chunked upload and the status poll (post-create/v1) |
@@ -215,3 +216,9 @@ given.
 
 Copyright (C) 2026 Caleb Piekstra. Licensed under the GNU Affero General
 Public License, version 3 only (AGPL-3.0-only); see LICENSE.
+
+## Check setup
+
+Run `tiktok --profile <NAME> setup-check --json` for a read-only
+`setup-check/v1` report. Each step has an id, a done flag (null means unknown), an optional flag and an action. The first unfinished required step supplies `next_id` and `next`. Saved sign-in evidence
+does not prove current access. No provider request is made.

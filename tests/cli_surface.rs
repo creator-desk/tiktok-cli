@@ -72,6 +72,7 @@ const COMMANDS: &[&str] = &[
     "auth set-client",
     "auth key",
     "registration",
+    "setup-check",
     "account",
     "accounts list",
     "posts create",
@@ -365,6 +366,7 @@ fn config_round_trips() {
 
 /// Every command that acts on an account, as the tests run it.
 const ACCOUNT_COMMANDS: &[&[&str]] = &[
+    &["setup-check"],
     &["auth", "login"],
     &["auth", "status"],
     &["auth", "logout"],

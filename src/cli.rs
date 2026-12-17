@@ -36,6 +36,8 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
+    /// Check saved setup steps and show the next action without contacting the provider.
+    SetupCheck,
     /// Sign in to TikTok, store the app's credentials, and the stored
     /// sign-in.
     #[command(subcommand)]

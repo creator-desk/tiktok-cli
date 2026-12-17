@@ -17,6 +17,7 @@ creator-portal does, and fails on a `null` anywhere but a count.
 | `src/cli.rs` | The command tree |
 | `src/commands/mod.rs` | Dispatch, `needs_profile` (which commands require `--profile`, checked before anything else), `Ctx` (config, the profile, vault, lock, hosts, both sessions) |
 | `src/profiles.rs` | `profiles list\|add\|rename\|remove\|adopt\|leftovers`: cli-common's command with tiktok's `ProfileHost` (vault entries, history file, the adopted pre-profiles sign-in) |
+| `src/commands/check.rs` | Offline setup evidence and next step |
 | `src/commands/auth.rs` | `auth *`: the Login Kit sign-in, the comments sign-in (dynamic registration), status, logout, the app's credentials |
 | `src/commands/posts.rs` | `posts create\|status\|list\|get`: the plan, creator_info checks, the chunked upload, the status poll |
 | `src/commands/comments.rs` | `comments list\|unanswered\|reply`: threads read from TikTok, turned into the profile's comments, the reply and its read-back |

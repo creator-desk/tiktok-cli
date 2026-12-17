@@ -3,6 +3,7 @@
 pub mod account;
 pub mod api;
 pub mod auth;
+pub mod check;
 pub mod comments;
 pub mod config;
 pub mod posts;
@@ -49,6 +50,7 @@ pub fn run(cli: &Cli) -> Result<(), CliError> {
         Command::Registration => setup::registration(&ctx),
         Command::Account => account::run(&ctx),
         Command::Accounts(AccountsCmd::List) => account::list(&ctx),
+        Command::SetupCheck => check::run(&ctx),
         Command::Posts(cmd) => posts::run(&ctx, cmd),
         Command::Comments(cmd) => comments::run(&ctx, cmd),
         Command::Social(cmd) => social::run(&ctx, cmd),
@@ -102,6 +104,7 @@ pub fn needs_profile(command: &Command) -> bool {
         | Command::Account
         | Command::Accounts(_)
         | Command::Social(_)
+        | Command::SetupCheck
         | Command::Posts(_)
         | Command::Comments(_)
         | Command::Api(_) => true,
